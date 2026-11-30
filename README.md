@@ -1,81 +1,91 @@
-# CAP LAB — Sub-GHz & NFC lab firmware for Cardputer ADV
+# CAP LAB — Unit toolkit for Cardputer ADV
 
-[中文详细文档（开发笔记、实现细节）](firmware/README.md) ｜ [发布包下载](release/README.md) ｜ [Cap CC1101 接入指南](docs/CC1101接入指南.md)
+[发布包（v2.0.0）](release/2.0.0/README.md) ｜ [2.0 发布说明](docs/2.0.0-发布说明.md) ｜ [1.5.1 开发笔记](firmware/README.md) ｜ [Cap CC1101 接入指南](docs/CC1101接入指南.md)
 
-Custom firmware for the **M5Stack Cardputer ADV** with the **Cap CC1101 & NFC (U219)** —
-sub-GHz remote capture/replay and NFC tag reading/cloning/emulation, with a
-bilingual (Chinese / English) on-device UI.
+Custom firmware for the **M5Stack Cardputer ADV** that turns it into a pocket
+toolkit for M5Stack Units: nine cells on the home grid, one job per cell,
+offline and keyboard-driven.
 
-> Why custom firmware? The stock Bruce launcher does not initialise this cap:
-> its `POWER_EN` and `RF_SW` pins are left floating, so neither radio ever gets
-> power. CapLab drives both chips from scratch (CC1101 registers borrowed from
-> the Flipper ZeroOOK 270 kHz async preset; ST25R3916 via its own HAL).
+| Home | Radio | Dash |
+|---|---|---|
+| ![home](shot2/regress/home.png) | ![radio](shot2/regress/rf_scan.png) | ![dash](shot2/regress/dash.png) |
 
-| Menu (EN) | Help (EN) |
-|---|---|
-| ![menu_en](firmware/docs/menu_en.png) | ![help_en](firmware/docs/help_en.png) |
+## What it does
 
-## Features
+| Cell | Screen | Purpose |
+|---|---|---|
+| 1 | **Radio** | 32-channel RSSI spectrum with peak hold + sub-GHz capture / decode / replay (315 / 433 / 868 / 915 MHz) |
+| 2 | **NFC** | Read NFC-A tags, 8-slot card library in flash, Type 2 Tag clone & emulate with the real UID |
+| 3 | **Climate** | ENV III (SHT30 + QMP6988): temperature, humidity, pressure, altitude |
+| 4 | **IR** | Learn a remote with the IR Unit, decode NEC, resend on a 38 kHz carrier |
+| 5 | **ToF** | Laser ToF (VL53L1X, 4 m) large-digit range with a 0–4 m bar |
+| 6 | **Dash** | ENV III and ToF side by side, with online indicators |
+| 7 | **Setup** | Brightness, volume, language, TX permit, auto screen-off, factory reset |
+| 8 | **Diag** | Grove bus scan with unit identification, chip status, heap, uptime |
+| 9 | — | Reserved for PbHub / 2Relay |
 
-- **Sub-GHz capture & replay** — 315 / 433 / 868 / 915 MHz, raw edge capture,
-  PWM (EV1527-style) decode, RMT-precise replay, 32-channel RSSI spectrum sweep.
-- **NFC read / clone / emulate** — NFC-A (ISO14443A), NDEF extraction, full-dump
-  cloning of Type 2 tags (NTAG213/215/216, Ultralight) into an 8-slot library
-  persisted in NVS. Card emulation replays a cloned tag with its **real UID**;
-  verified with a phone reading an NDEF URL.
-- **Always-on capture mode** — hold a tag near the reader and it is cloned
-  automatically: one handshake per read (`clonePoll()`), no timeout, no spurious
-  "no card".
-- **Bilingual UI** — press `G` in any screen to switch Chinese / English;
-  stored in NVS. All 155 UI strings live in a single X-macro table (`i18n.h`).
-- **Help key** — `H` from any screen opens a full key reference and returns
-  where you were.
-- **Safe diagnostics** — self-test synthesises a frame and decodes it without
-  touching the radio state; TX is locked by default and must be armed on the
-  Info screen.
+Bilingual UI (Simplified Chinese / English, `G` toggles and persists), `H` opens
+a help overlay from any screen and returns you where you were.
+All strings live in one X-macro table (`firmware2/src/i18n.h`).
 
+Sub-GHz and NFC talk to the **Cap CC1101 & NFC (U219)** on the rear EXT header;
+the stock Bruce launcher never powers that cap (`POWER_EN` and `RF_SW` are left
+floating), so both drivers are written from scratch.
 MIFARE Classic cloning is **not** supported (no Crypto1 implementation).
-
-## Hardware required
-
-- M5Stack Cardputer ADV
-- Cap CC1101 & NFC (U219) plugged into the EXT port
 
 ## Install
 
 | Method | File | Steps |
 |---|---|---|
-| M5Launcher / SD card | `release/CapLab-1.5.1-app.bin` | Copy to a FAT32 SD card → M5Launcher → `SD` → select → `Install` |
-| esptool | `release/CapLab-1.5.1-app.bin` | `esptool.py --chip esp32s3 -p COM7 write_flash 0x10000 CapLab-1.5.1-app.bin` |
-| M5Burner (flash from 0x0) | `release/CapLab-1.5.1-full.bin` | Merged image: bootloader + partitions + otadata + app |
+| M5Launcher / SD card | `release/2.0.0/CapLab-2.0.0-app.bin` | FAT32 SD card → M5Launcher → `SD` → select → `Install` |
+| esptool (app only) | `CapLab-2.0.0-app.bin` | `write_flash 0x10000 CapLab-2.0.0-app.bin` |
+| M5Burner / esptool (full) | `CapLab-2.0.0-full.bin` | Merged image: bootloader + partitions + otadata + app, flash at `0x0` |
 
-Keys: `G` language ｜ `H` help ｜ `ENTER` confirm / primary action ｜ `SPACE` start-stop ｜ `;` `.` move ｜ `DEL` back ｜ `1-6` menu shortcuts.
+Keys: `G` language ｜ `H` help ｜ `ENTER` primary action ｜ `DEL` back ｜
+`;` `.` `,` `/` move ｜ `1-9` home cells ｜ `1-4` band on the radio screen.
 
 ## Build from source
 
 ```bash
-cd firmware
-python -m platformio run            # esptool flash: python -m platformio run -t upload
+cd firmware2
+python -m platformio run                       # 2.0 mainline
+python -m platformio run -t upload --upload-port COM7
 ```
 
-Arduino framework + M5GFX/M5Unified. No RadioLib (packet-mode drivers can't
-give you raw demodulated waveforms). Requires PlatformIO; the project pins its
-build dir to `%TEMP%/caplab-pio-build` to dodge a linker bug with non-ASCII
-project paths on Windows.
+`build_dir` points at a pure-ASCII temp directory on purpose: the Windows xtensa
+`ld.exe` cannot create `firmware.map` under a non-ASCII path and fails to link.
+
+Release packaging and the regression suite:
+
+```bash
+python tools/release.py 2.0.0     # two bins + m5burner split files + SHA256SUMS
+python tools/make_cover.py        # 1600x900 store cover from real screenshots
+python tools/regress.py           # 18 checks over one serial connection
+```
 
 ## Repository layout
 
 ```
-firmware/   firmware source (PlatformIO), detailed Chinese dev docs
-release/    versioned binaries, cover art, M5Burner listing material
-tools/      host-side serial scripts (screenshot / key injection / clone polling)
-docs/       Cap CC1101 hardware guide (Chinese)
+firmware/     CapLab 1.5.1 — sub-GHz + NFC only, released and field-verified
+firmware2/    CapLab 2.0   — Unit toolkit (this release)
+   src/core/    app contract, registry, nav, chrome, settings
+   src/hal/     grove port arbiter + drivers (env3, tof, ir)
+   src/apps/    one file per home cell
+   src/legacy/  CC1101 and NFC drivers ported from 1.5.1 unchanged
+tools/        dev.py (serial), regress.py, release.py, make_cover.py
+docs/         plan, hardware verification report, release notes
+release/      packaged binaries per version
 ```
+
+`firmware/` (1.5.1) and `firmware2/` (2.0) build independently and share the NVS
+namespace `app` keys `band` / `tx` / `en`, so flashing between them keeps band,
+TX permit and language.
 
 ## License & disclaimer
 
-MIT — see [LICENSE](LICENSE).
+MIT (see `LICENSE`).
 
-For authorised testing and **your own** cards / remotes only. Replaying
-sub-GHz transmissions may be regulated in your region; fit an antenna and
-transmit only where permitted.
+For your own devices and authorised testing only. Replaying sub-GHz
+transmissions and cloning NFC tags may be regulated where you live — fit an
+antenna, stay on frequencies you are allowed to use, and never touch a tag or
+remote that is not yours.
