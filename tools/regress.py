@@ -14,7 +14,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dev  # noqa: E402
 
-PAGES = ["home", "rf", "nfc", "env", "ir", "tof", "dash", "settings", "diag"]
+PAGES = ["home", "rf", "nfc", "env", "ir", "tof", "dash", "settings", "diag", "about"]
 
 fails = []
 oks = []

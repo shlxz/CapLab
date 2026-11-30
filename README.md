@@ -22,7 +22,7 @@ offline and keyboard-driven.
 | 6 | **Dash** | ENV III and ToF side by side, with online indicators |
 | 7 | **Setup** | Brightness, volume, language, TX permit, auto screen-off, factory reset |
 | 8 | **Diag** | Grove bus scan with unit identification, chip status, heap, uptime |
-| 9 | — | Reserved for PbHub / 2Relay |
+| 9 | **About** | Version, which units are actually online, usage disclaimer |
 
 Bilingual UI (Simplified Chinese / English, `G` toggles and persists), `H` opens
 a help overlay from any screen and returns you where you were.

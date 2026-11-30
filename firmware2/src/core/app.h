@@ -22,6 +22,7 @@ enum class AppId : uint8_t {
     DASH,
     SETTINGS,
     DIAG,
+    ABOUT,
     COUNT
 };
 

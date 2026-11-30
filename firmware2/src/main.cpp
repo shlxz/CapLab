@@ -238,7 +238,7 @@ static void cmdStat() {
 }
 
 static void cmdHelp() {
-    Serial.println("CMDS: help stat snap ui <home|rf|nfc|env|ir|tof|dash|settings|diag>");
+    Serial.println("CMDS: help stat snap ui <home|rf|nfc|env|ir|tof|dash|settings|diag|about>");
     Serial.println("      open <n> back home sel <n> key <c> lang [zh|en] i2c bright <n>");
     Serial.println("      demo (synthetic EV1527 into capture buffer)");
 }
@@ -282,7 +282,7 @@ static void cliExec(char* line) {
             {"home", core::AppId::HOME},   {"rf", core::AppId::RF},     {"nfc", core::AppId::NFC},
             {"env", core::AppId::ENV},     {"ir", core::AppId::IR},     {"tof", core::AppId::TOF},
             {"dash", core::AppId::DASH},   {"settings", core::AppId::SETTINGS},
-            {"diag", core::AppId::DIAG},
+            {"diag", core::AppId::DIAG},   {"about", core::AppId::ABOUT},
         };
         for (auto& m : M) {
             if (!strcmp(arg, m.n)) {
@@ -299,7 +299,7 @@ static void cliExec(char* line) {
 
     if (!strcmp(cmd, "open")) {
         int n = arg ? atoi(arg) : 1;
-        if (n >= 1 && n <= 8) {
+        if (n >= 1 && n <= 9) {
             core::homeSel() = (uint8_t)(n - 1);
             core::AppId id = core::gridAt(n - 1);
             if (id != core::AppId::COUNT && core::app(id).enabled) {

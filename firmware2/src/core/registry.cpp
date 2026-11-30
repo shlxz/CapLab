@@ -34,6 +34,9 @@ namespace app_ir {
 void enter(); void leave(); void render(uint32_t now); bool key(const core::KeyEvent& ev);
 void tick(uint32_t now);
 }
+namespace app_about {
+void enter(); void leave(); void render(uint32_t now); bool key(const core::KeyEvent& ev);
+}
 
 namespace core {
 
@@ -58,6 +61,8 @@ static const App kApps[(int)AppId::COUNT] = {
                     app_settings::enter, app_settings::leave, app_settings::render, app_settings::key, nullptr},
     /* DIAG     */ {AppId::DIAG,     i18n::S_APP_DIAG, i18n::S_SUB_DIAG, cfg::BLUE, true,
                     app_diag::enter, app_diag::leave, app_diag::render, app_diag::key, nullptr},
+    /* ABOUT    */ {AppId::ABOUT,    i18n::S_APP_ABOUT, i18n::S_SUB_ABOUT, cfg::MUTED, true,
+                    app_about::enter, app_about::leave, app_about::render, app_about::key, nullptr},
 };
 
 const App& app(AppId id) {
@@ -72,7 +77,7 @@ int count() { return (int)AppId::COUNT; }
 static const AppId kGrid[GRID_CELLS] = {
     AppId::RF,  AppId::NFC, AppId::ENV,
     AppId::IR,  AppId::TOF, AppId::DASH,
-    AppId::SETTINGS, AppId::DIAG, AppId::COUNT,
+    AppId::SETTINGS, AppId::DIAG, AppId::ABOUT,
 };
 
 AppId gridAt(int i) {

@@ -251,7 +251,13 @@
     X(S_IR_RAW, "原始", "Raw") \
     X(S_IR_TX_LOCKED, "发射许可没开", "TX not armed") \
     X(S_HINT_IR_LEARN, "ENTER 重新学  S 发射", "ENTER Re-learn  S Send") \
-    X(S_HINT_IR_IDLE, "ENTER 开始学习", "ENTER Learn")
+    X(S_HINT_IR_IDLE, "ENTER 开始学习", "ENTER Learn") \
+    /* ── 2.0 关于页 ────────────────────────────────── */ \
+    X(S_APP_ABOUT, "关于", "About") \
+    X(S_SUB_ABOUT, "版本/硬件", "Version/hardware") \
+    X(S_ABOUT_HW, "已接硬件", "Hardware") \
+    X(S_ABOUT_TIP, "仅限自有设备与授权测试", "Own devices / authorised use only") \
+    X(S_ABOUT_LANG, "中英双语 · G 切换", "Bilingual - G toggles")
 
 namespace i18n {
 enum Str : uint16_t {
