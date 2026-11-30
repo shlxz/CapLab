@@ -46,19 +46,32 @@ static void drawHelp() {
     ui::clear(cfg::BG);
     ui::statusBar(T(S_MENU_HELP), TV(a.title), chrome::ccReady(), chrome::nfcReady(), chrome::bat());
 
-    // alpha0 的键位只有一套，所以帮助就一列到底，不做两列对不齐的表
-    const char* rows[6][2] = {
-        {"H", T(S_H_HELP)},      {"ENTER", T(S_H_CONFIRM)}, {";  .", T(S_H_UPDOWN)},
-        {",  /", T(S_H_LR)}, {"DEL", T(S_H_BACK)},
+    // 两列：左列全局键（哪一屏都生效），右列各屏专用键（底部提示条上也有）。
+    // 1.x 的帮助是一列到底，2.0 多了 R/C/E/L/S 这些字母键，一列放不下。
+    struct Row { const char* k; const char* v; };
+    const Row left[6] = {
+        {"H", T(S_H_HELP)},   {"G", T(S_H_LANG)},     {"ENTER", T(S_H_CONFIRM)},
+        {"DEL", T(S_H_BACK)}, {";  .", T(S_H_UPDOWN)}, {",  /", T(S_H_LR)},
     };
-    for (int i = 0; i < 5; i++) {
-        const int y = 22 + i * 15;
-        ui::cn(8, y, cfg::TEXT, rows[i][0]);
-        ui::cn(64, y, cfg::MUTED, rows[i][1]);
+    const Row right[6] = {
+        {"1 - 9", T(S_H_NUM)},    {"1 - 4", T(S_H_DIRECT)}, {"R", T(S_H_RESEND)},
+        {"C", T(S_H_CLEAR)},      {"E", T(S_H_EMU2)},       {"L", T(S_H_LIB)},
+    };
+
+    // 12px 而不是 10px：10px 的 efontCN 在这个尺寸下笔画糊成一团，
+    // 两列并排时"确认""直选"这类字几乎认不出。12px 只够放 5 行，就把
+    // 全局键和专用键各留 5 条最常用的。
+    ui::cn(8, 20, cfg::ACCENT, T(S_COL_GLOBAL));
+    ui::cn(124, 20, cfg::ACCENT, T(S_COL_APP));
+    ui::canvas.drawFastHLine(8, 34, 224, cfg::LINE);
+
+    for (int i = 0; i < 5; ++i) {
+        const int y = 38 + i * 15;
+        ui::cn(8, y, cfg::TEXT, left[i].k);
+        ui::cnFit(46, y, 74, cfg::MUTED, left[i].v);
+        ui::cn(124, y, cfg::TEXT, right[i].k);
+        ui::cnFit(162, y, 74, cfg::MUTED, right[i].v);
     }
-    // 第 6 行单独画：数字键的说明要用到桌面语境
-    ui::cn(8, 22 + 5 * 15, cfg::TEXT, "1 - 9");
-    ui::cn(64, 22 + 5 * 15, cfg::MUTED, T(S_H_NUM));
 
     ui::hintPair(T(S_HINT_HELP_L), T(S_HINT_HELP_R));
 }

@@ -124,8 +124,14 @@ def main():
 
     print(f"\n== 5. 进出页面 {cycles} 次（含红外 GPIO 切换）==")
     cmd(ser, "ui home", 0.5)
+    order = ["env", "tof", "ir", "rf", "nfc", "dash", "settings", "diag", "about"]
+    # 先预热一轮：首次进入各页会做一次性分配（NFC 卡库、snap 的 100 KB RLE 缓冲等），
+    # 不预热就把基线取在"刚启动"那一刻，会凭空多出 150 KB 的假泄漏。
+    for p in order:
+        cmd(ser, f"ui {p}", 0.2)
+        cmd(ser, "ui home", 0.2)
+    cmd(ser, "ui home", 0.4)
     h0 = int(stat(ser)[0].get("heap", 0))
-    order = ["env", "tof", "ir", "rf", "nfc", "dash", "settings", "diag"]
     t0 = time.time()
     for i in range(cycles):
         p = order[i % len(order)]
@@ -133,7 +139,15 @@ def main():
         cmd(ser, "ui home", 0.16)
         if i and i % 25 == 0:
             print(f"    {i} 轮 heap={stat(ser)[0].get('heap')}")
-    h1 = int(stat(ser)[0].get("heap", 0))
+    # 收尾这一条 stat 必须重试：前面几十条命令可能把串口喂积压了，
+    # 一次读空就把 heap 记成 0，会凭空报一个 156 KB 的假泄漏。
+    h1 = h0
+    for _ in range(4):
+        d1, _ = stat(ser)
+        if d1.get("heap"):
+            h1 = int(d1["heap"])
+            break
+        time.sleep(0.3)
     dt = time.time() - t0
     delta = h1 - h0
     print(f"    heap {h0} -> {h1} (delta {delta:+d}), 用时 {dt:.0f}s")

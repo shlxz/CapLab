@@ -30,7 +30,7 @@
     X(S_H_ONOFF, "开 / 停", "On / Off") \
     X(S_H_UPDOWN, "上下选", "Up/Down") \
     X(S_H_BACK, "返回", "Back") \
-    X(S_H_DIRECT, "直选/频段", "Menu/Band") \
+    X(S_H_DIRECT, "切频段", "Switch band") \
     X(S_H_LIB, "卡库", "Library") \
     X(S_H_DEL, "删除", "Delete") \
     X(S_H_BUILTIN, "内置卡", "Built-in") \
@@ -189,7 +189,7 @@
     X(S_UNIT_PBHUB, "PbHub", "PbHub") \
     X(S_UNIT_UNKNOWN, "未知器件", "Unknown") \
     X(S_H_LR, "左右选", "Left/Right") \
-    X(S_H_NUM, "1-9 直选", "1-9 Go") \
+    X(S_H_NUM, "打开格子", "Open cell") \
     /* ── alpha1：Unit 读数页 ───────────────────────── */ \
     X(S_ENV_TEMP, "温度", "Temp") \
     X(S_ENV_HUM, "湿度", "Humidity") \
@@ -257,7 +257,14 @@
     X(S_SUB_ABOUT, "版本/硬件", "Version/hardware") \
     X(S_ABOUT_HW, "已接硬件", "Hardware") \
     X(S_ABOUT_TIP, "仅限自有设备与授权测试", "Own devices / authorised use only") \
-    X(S_ABOUT_LANG, "中英双语 · G 切换", "Bilingual - G toggles")
+    X(S_ABOUT_LANG, "中英双语 · G 切换", "Bilingual - G toggles") \
+    /* ── 2.0 帮助页补充键位 ────────────────────────── */ \
+    X(S_H_LANG, "切换中英", "Language") \
+    X(S_H_RESEND, "重放 / 重扫", "Replay/Scan") \
+    X(S_H_CLEAR, "清空 / 清峰", "Clear") \
+    X(S_H_EMU2, "模拟开关", "Emulate") \
+    X(S_H_SEND, "发射红外", "Send IR") \
+    X(S_H_TAB, "频谱 / 采集", "Spectrum / Capture")
 
 namespace i18n {
 enum Str : uint16_t {
