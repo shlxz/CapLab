@@ -1,8 +1,6 @@
 // CapLab 2.0 —— Cardputer-Adv Unit 工具箱
-// alpha0：App 内核 + 桌面 3x3 + 设置 + 诊断（I2C 扫描）
-//
-// 与 1.5.1 的关系：1.5.1 的 RF / NFC 驱动（legacy/）与绘制逻辑原样保留，
-// alpha1 再把它们的界面搬进 apps/a_rf.cpp、apps/a_nfc.cpp。
+// 九格桌面 + 每格一个 App；1.5.1 的 RF / NFC 驱动原样留在 legacy/，
+// 界面在 apps/a_rf.cpp、apps/a_nfc.cpp 里按 2.0 的 App 契约重写。
 //
 // 串口：help 看命令；snap 把当前屏幕回传成 PNG（无需拍照即可验收界面）
 #include <M5Cardputer.h>

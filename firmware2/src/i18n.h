@@ -154,8 +154,7 @@
     X(S_HINT_GRID_L, "ENTER 打开    1-9 直选", "ENTER Open   1-9 Go") \
     X(S_HINT_GRID_R, "H 帮助  G 语言", "H Help  G Lang") \
     X(S_HINT_APP, "DEL 返回    H 帮助", "DEL Back   H Help") \
-    X(S_ALPHA_PENDING, "这个 App 在 alpha1 接进来", "Arrives in alpha1") \
-    X(S_ALPHA_PENDING2, "内核已就位，驱动待接入", "Kernel ready, driver next") \
+    X(S_ALPHA_PENDING, "这一格还没接功能", "Nothing here yet") \
     /* ── 设置 ──────────────────────────────────────── */ \
     X(S_SET_BRIGHT, "亮度", "Brightness") \
     X(S_SET_VOLUME, "音量", "Volume") \
@@ -190,7 +189,7 @@
     X(S_UNIT_UNKNOWN, "未知器件", "Unknown") \
     X(S_H_LR, "左右选", "Left/Right") \
     X(S_H_NUM, "打开格子", "Open cell") \
-    /* ── alpha1：Unit 读数页 ───────────────────────── */ \
+    /* ── Unit 读数页 ───────────────────────────────── */ \
     X(S_ENV_TEMP, "温度", "Temp") \
     X(S_ENV_HUM, "湿度", "Humidity") \
     X(S_ENV_PRESS, "气压", "Pressure") \

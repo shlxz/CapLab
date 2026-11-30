@@ -73,7 +73,7 @@ const App& app(AppId id) {
 
 int count() { return (int)AppId::COUNT; }
 
-// 桌面 3x3 的排布：0..7 是真实 App，第 9 格留空（alpha1 接 Unit 时填 PbHub）
+// 桌面 3x3 的排布：九格全部是真实 App（第 9 格是「关于」）
 static const AppId kGrid[GRID_CELLS] = {
     AppId::RF,  AppId::NFC, AppId::ENV,
     AppId::IR,  AppId::TOF, AppId::DASH,

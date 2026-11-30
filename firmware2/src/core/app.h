@@ -60,7 +60,7 @@ struct App {
 const App& app(AppId id);
 int       count();
 
-// 桌面 3x3：9 个格子，返回 AppId::COUNT 表示空格子（alpha1 预留）
+// 桌面 3x3：9 个格子，返回 AppId::COUNT 表示空格子（当前九格都已填满）
 constexpr int GRID_CELLS = 9;
 AppId     gridAt(int i);
 
