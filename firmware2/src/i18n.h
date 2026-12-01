@@ -137,7 +137,7 @@
     X(S_SB_UNITS, "Unit", "Units") \
     X(S_APP_RF, "射频", "Radio") \
     X(S_APP_NFC, "NFC", "NFC") \
-    X(S_APP_ENV, "环境", "Climate") \
+    X(S_APP_ENV, "环境", "ENV") \
     X(S_APP_IR, "红外", "IR") \
     X(S_APP_TOF, "测距", "ToF") \
     X(S_APP_DASH, "仪表盘", "Dash") \
@@ -149,6 +149,8 @@
     X(S_SUB_IR, "学习/发射", "Learn/Send") \
     X(S_SUB_TOF, "激光测距", "Laser ToF") \
     X(S_SUB_DASH, "同屏仪表", "Two units") \
+    X(S_DASH_H, "湿度", "Hum") \
+    X(S_DASH_P, "气压", "Press") \
     X(S_SUB_SETTINGS, "屏幕语言", "Screen/keys") \
     X(S_SUB_DIAG, "总线状态", "Bus/status") \
     X(S_HINT_GRID_L, "ENTER 打开    1-9 直选", "ENTER Open   1-9 Go") \
@@ -202,6 +204,7 @@
     X(S_TOF_FAR, "超量程", "Out of range") \
     X(S_TOF_WAIT, "测量中", "Measuring") \
     X(S_TOF_AVG, "均值", "avg") \
+    X(S_TOF_5AVG, "5 次滑动平均", "5-sample avg") \
     X(S_UNIT_ONLINE, "在线", "online") \
     X(S_UNIT_OFFLINE, "离线", "offline") \
     X(S_DASH_HINT, "ENV III + ToF 同屏", "ENV III + ToF") \
@@ -212,7 +215,9 @@
     X(S_RF_EDGES, "边沿", "Edges") \
     X(S_RF_BASE, "基准", "Base") \
     X(S_RF_REPS, "重复", "Reps") \
-    X(S_RF_SEGS, "%u 段", "%u segs") \
+    X(S_RF_SEGS, "段", "segs") \
+    X(S_RF_BITS, "位", "bits") \
+    X(S_RF_KEEP8S, "8 秒后自动停", "auto-stop in 8s") \
     X(S_RF_LISTEN, "守候中", "Listening") \
     X(S_RF_STOPPED, "已停止", "Stopped") \
     X(S_HINT_RF_SCAN, "ENTER 暂停  C 清峰  < > 换页", "ENTER Pause  C Clr  < > Tab") \

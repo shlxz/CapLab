@@ -3,7 +3,10 @@
 // 这个 App 是 M5 U006 无源 Hub 白捡的功能：0x44/0x70 与 0x29 地址不冲突，
 // 三通直通板上两块 Unit 可以同时在线。任一块拔掉只降级那一半，不整屏报废。
 //
-// 排版：左右两栏各 106 px，数值一律 16 px（Font6 一栏塞不下两列）。
+// 排版：左栏三行「标签靠左 + 数值 16px 右对齐」，和 ENV 页同一套表格语言；
+// 右栏一个 Font4 主读数加标尺。
+// 之前是「标签在上、数值在下」上下堆叠，三组塞进 94 px 只剩 1 px 行距，
+// 看着像六行挤在一起 —— 改成同行左右分置后每行有 28 px 的呼吸空间。
 #include <M5Cardputer.h>
 
 #include "cfg.h"
@@ -24,10 +27,6 @@ static uint32_t s_nextEnv = 0;
 static uint32_t s_nextTofTry = 0;
 static uint32_t s_nextTof    = 0;
 
-static void dot(int x, int y, bool on) {
-    ui::canvas.fillCircle(x, y, 2, on ? cfg::OK : cfg::DIM);
-}
-
 void enter() {
     hal::env3::begin();
     hal::tof::begin();
@@ -38,8 +37,19 @@ void enter() {
 
 void leave() {}
 
+// 左栏一行：标签 12px 靠左，数值 16px 右对齐到 x=91，单位 12px 从 94 起。
+// 单位和数值分开画是有原因的：气压 "1024.2 hPa" 用 16px 画满 80 px，
+// 左栏总共才 104 px，会直接顶到"气压"两个字上（实测叠成 "气压1024.2hPa"）。
+static void row(int y, i18n::Str label, const char* value, const char* unit, uint16_t col) {
+    ui::cn(8, y + 2, cfg::MUTED, TV(label));
+    ui::setFont(&fonts::efontCN_16);
+    const int vw = ui::width(value);
+    ui::cnBig(91 - vw, y, col, value);
+    ui::cn(94, y + 3, cfg::MUTED, unit);
+}
+
 void render(uint32_t now) {
-    chrome::begin(AppId::DASH);
+    chrome::begin(AppId::DASH, "ENV / ToF");
 
     if (now >= s_nextEnv) {
         hal::env3::read(s_e);
@@ -58,64 +68,56 @@ void render(uint32_t now) {
 
     char buf[24];
 
-    // ── 左栏：环境 ──────────────────────
+    // ── 左栏：环境三行 ──────────────────
     if (s_e.shtOk) {
-        ui::small(8, 22, cfg::MUTED, T(S_ENV_TEMP));
-        snprintf(buf, sizeof(buf), "%.1f C", s_e.tempC);
-        ui::cnBig(8, 32, cfg::TEXT, buf);
+        snprintf(buf, sizeof(buf), "%.1f", s_e.tempC);
+        row(24, i18n::S_ENV_TEMP, buf, "°C", cfg::TEXT);
 
-        snprintf(buf, sizeof(buf), "%.1f %%RH", s_e.rh);
-        ui::cn(8, 54, cfg::BLUE, buf);
-    } else if (s_e.qmpOk) {
-        ui::cn(8, 32, cfg::TEXT, "ENV");
-        ui::small(8, 54, cfg::DIM, "SHT30 --");
+        snprintf(buf, sizeof(buf), "%.1f", s_e.rh);
+        row(52, i18n::S_DASH_H, buf, "%", cfg::BLUE);
     } else {
-        ui::small(8, 32, cfg::DIM, T(S_UNIT_MISSING));
-        ui::small(8, 48, cfg::DIM, "ENV III");
+        ui::cn(8, 26, cfg::MUTED, T(S_ENV_TEMP));
+        ui::cn(8, 54, cfg::MUTED, T(S_DASH_H));
     }
+
     if (s_e.qmpOk) {
-        snprintf(buf, sizeof(buf), "%.1f hPa", s_e.pressHpa);
-        ui::cn(8, 74, cfg::TEXT, buf);
-        snprintf(buf, sizeof(buf), "%.0f m *", s_e.altM);
-        ui::small(8, 92, cfg::MUTED, buf);
+        snprintf(buf, sizeof(buf), "%.1f", s_e.pressHpa);
+        row(80, i18n::S_DASH_P, buf, "hPa", cfg::TEXT);
+    } else {
+        ui::cn(8, 82, cfg::MUTED, T(S_DASH_P));
     }
 
     // ── 分隔线 ──────────────────────────
-    ui::canvas.drawFastVLine(118, 20, 76, cfg::LINE);
+    ui::canvas.drawFastVLine(117, 20, 92, cfg::LINE);
 
     // ── 右栏：测距 ──────────────────────
-    if (hal::tof::present()) {
-        if (s_t.ok) {
-            ui::small(126, 22, cfg::MUTED, T(S_TOF_RANGE));
-            snprintf(buf, sizeof(buf), "%u mm", (unsigned)s_t.mm);
-            ui::cnBig(126, 32, cfg::TEXT, buf);
+    ui::cn(126, 20, cfg::MUTED, T(S_TOF_RANGE));
+    if (!hal::tof::present()) {
+        ui::cn(126, 40, cfg::DIM, T(S_UNIT_MISSING));
+        ui::cn(126, 56, cfg::DIM, "Laser ToF");
+    } else if (s_t.ok) {
+        snprintf(buf, sizeof(buf), "%u", (unsigned)s_t.mm);
+        ui::setFont(&fonts::Font4);
+        ui::text(126, 33, cfg::TEXT, buf);
+        const int vw = ui::width(buf);
+        ui::cn(126 + vw + 5, 48, cfg::MUTED, "mm");
 
-            snprintf(buf, sizeof(buf), "%.1f cm", s_t.mm / 10.0f);
-            ui::cn(126, 54, cfg::MUTED, buf);
+        snprintf(buf, sizeof(buf), "%.1f cm", s_t.mm / 10.0f);
+        ui::cn(126, 64, cfg::MUTED, buf);
 
-            const uint16_t MAXMM = 4000;
-            int fill = (int)((uint32_t)s_t.mm * 100 / MAXMM);
-            if (fill > 100) fill = 100;
-            ui::canvas.fillRoundRect(126, 74, 104, 7, 3, cfg::SURFACE);
-            if (fill > 0) {
-                ui::canvas.fillRoundRect(126, 74, fill, 7, 3,
-                                         s_t.mm < 300 ? cfg::DANGER : cfg::ACCENT);
-            }
-        } else {
-            const bool weak = (s_t.status == 1 || s_t.status == 2);
-            ui::cn(126, 40, cfg::WARN, TV(weak ? i18n::S_TOF_WEAK : i18n::S_TOF_FAR));
-        }
+        const uint16_t MAXMM = 4000;
+        int pct = (int)((uint32_t)s_t.mm * 100 / MAXMM);
+        ui::bar(126, 84, 104, 7, pct, s_t.mm < 300 ? cfg::DANGER : cfg::ACCENT);
+
+        // 标尺刻度：只有一根条看不出量程，补 0/2/4 m
+        ui::canvas.setFont(&fonts::efontCN_10);
+        ui::text(126, 94, cfg::DIM, "0");
+        ui::text(126 + 49, 94, cfg::DIM, "2");
+        ui::textRight(230, 94, cfg::DIM, "4m");
     } else {
-        ui::small(126, 32, cfg::DIM, T(S_UNIT_MISSING));
-        ui::small(126, 48, cfg::DIM, "Laser ToF");
+        const bool weak = (s_t.status == 1 || s_t.status == 2);
+        ui::cn(126, 40, cfg::WARN, TV(weak ? i18n::S_TOF_WEAK : i18n::S_TOF_FAR));
     }
-
-    // ── 底部：两块 Unit 的在线灯 ────────
-    ui::canvas.drawFastHLine(8, 100, 224, cfg::LINE);
-    ui::small(8, 106, cfg::MUTED, "ENV");
-    dot(36, 111, s_e.shtOk || s_e.qmpOk);
-    ui::small(48, 106, cfg::MUTED, "ToF");
-    dot(76, 111, hal::tof::present());
 
     chrome::hint(i18n::S_HINT_APP);
 }

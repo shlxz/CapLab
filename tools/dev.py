@@ -57,7 +57,24 @@ def read_line(ser, timeout=8.0, size=200000):
     return data.rstrip(b"\r\n")
 
 
-def snap(ser, out_path):
+def snap(ser, out_path, tries=3):
+    """推一帧画面。
+
+    串口偶尔会掉字节，导致 base64 那一行提前结束（short payload）。
+    这种是传输问题不是固件问题，重推一次就好 —— 不要在调用方写重试。
+    """
+    last = None
+    for _ in range(tries):
+        try:
+            return _snap_once(ser, out_path)
+        except RuntimeError as e:
+            last = e
+            time.sleep(0.25)
+            ser.reset_input_buffer()
+    raise last
+
+
+def _snap_once(ser, out_path):
     ser.reset_input_buffer()
     ser.write(b"snap\n")
 

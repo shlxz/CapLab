@@ -101,29 +101,46 @@ static void startCapture() {
 }
 
 // ── 绘制 ────────────────────────────────────────────────
+// 两个页签做成段控件（一个圆角底槽 + 一枚滑动药丸），比下划线更像“当前模式”
 static void drawTabs() {
     const int y = cfg::BODY_Y;
+    const int h = 14;
     const char* names[2] = {T(S_TAB_SCAN), T(S_TAB_CAP)};
-    int x = 8;
+    int w[2];
+    int total = 4;
+    for (int i = 0; i < 2; ++i) {
+        w[i] = ui::cnWidth(names[i]) + 16;
+        total += w[i];
+    }
+
+    ui::canvas.fillRoundRect(6, y, total, h, h / 2, cfg::SURFACE);
+    ui::canvas.drawRoundRect(6, y, total, h, h / 2, cfg::LINE);
+
+    int x = 6 + 2;
     for (int i = 0; i < 2; ++i) {
         const bool on = ((int)s_tab == i);
-        const int w = ui::cnWidth(names[i]);
-        ui::cn(x, y, on ? cfg::TEXT : cfg::DIM, names[i]);
-        if (on) ui::fill(x, y + 12, w, 2, cfg::ACCENT);
-        x += w + 12;
+        if (on) ui::canvas.fillRoundRect(x, y + 2, w[i], h - 4, (h - 4) / 2, cfg::ACCENT);
+        ui::setFont(&fonts::efontCN_12);
+        const int tw = ui::width(names[i]);
+        ui::text(x + (w[i] - tw) / 2, y + 1, on ? cfg::INK : cfg::MUTED, names[i]);
+        x += w[i];
     }
-    // 右侧标频段：采集和扫频都受它影响，放这儿两个页都能看见
-    ui::smallFit(150, y + 2, 82, cfg::MUTED, CapCC1101::bandName(rf.band()));
+
+    // 右侧标频段：采集和扫频都受它影响，放这儿两个页都能看见。
+    // 必须带单位 —— 早先只画 "433"，看着像个不明所以的数字。
+    char b[12];
+    snprintf(b, sizeof(b), "%sMHz", CapCC1101::bandName(rf.band()));
+    ui::canvas.setFont(&fonts::efontCN_12);
+    ui::textRight(234, y + 1, cfg::BLUE, b);
 }
 
 static void drawScan() {
     // 右边留 30 px 给刻度数字：之前把刻度画在柱子上面，静噪时柱子只有 2 px，
     // 数字和柱子直接叠在一起，看着像花了。
-    const int x0 = 8, plotW = 196;
-    const int labX = 236;
-    const int topY = 50, baseY = 102;
-    const int slot = plotW / SCAN_CH;
-    const int barW = slot - 1;
+    const int x0 = 8, plotW = 196, labX = 234;
+    const int topY = 48, baseY = 98;
+    const int slot = plotW / SCAN_CH;      // 6
+    const int barW = slot - 1;             // 5
 
     constexpr int topDBm = -40, botDBm = -100;
     auto yOf = [&](int dbm) -> int {
@@ -132,11 +149,11 @@ static void drawScan() {
         return baseY - (dbm - botDBm) * (baseY - topY) / (topDBm - botDBm);
     };
 
-    // 参考线只画三条，用最暗的 DIM，免得盖过柱子
+    // 参考线三条，用最暗的 DIM，免得盖过柱子
     for (int dbm = -90; dbm <= -50; dbm += 20) {
         const int y = yOf(dbm);
-        ui::canvas.drawFastHLine(x0, y, plotW, cfg::DIM);
-        ui::setFont(&fonts::Font0);
+        ui::canvas.drawFastHLine(x0, y, plotW, ui::shade(cfg::LINE, 80));
+        ui::canvas.setFont(&fonts::Font0);
         ui::textfRight(labX, y - 3, cfg::DIM, "%d", dbm);
     }
 
@@ -144,36 +161,56 @@ static void drawScan() {
         const int x = x0 + i * slot;
         const int v = s_val[i];
         if (v <= -119) {
-            ui::fill(x, baseY - 1, barW, 1, cfg::LINE);
+            ui::fill(x, baseY - 2, barW, 2, ui::shade(cfg::LINE, 70));
             continue;
         }
         const int by = yOf(v);
         int h = baseY - by;
-        if (h < 2) h = 2;
+        if (h < 3) h = 3;
         const uint16_t c = (v > -60) ? cfg::DANGER : (v > -80 ? cfg::WARN : cfg::ACCENT);
-        ui::fill(x, baseY - h, barW, h, c);
+
+        // 柱体暗、柱顶亮：整根同色的话，静噪时满屏青绿分不出高低
+        ui::fill(x, baseY - h, barW, h, ui::shade(c, 38));
+        ui::fill(x, baseY - h, barW, 2, c);
 
         const int pk = s_peak[i];
-        if (pk > botDBm) {
+        if (pk > botDBm + 1) {
             const int py = yOf(pk);
-            if (py < baseY - h - 2) ui::fill(x, py - 2, barW, 2, cfg::TEXT);
+            if (py < baseY - h - 2) ui::fill(x, py, barW, 1, ui::shade(cfg::TEXT, 70));
         }
     }
 
     ui::canvas.drawFastHLine(x0, baseY, plotW, cfg::LINE);
 
-    // 峰顶读数：放 tab 下面一行，不再压在下划线上
-    char buf[24];
-    snprintf(buf, sizeof(buf), "%s %d dBm", T(S_PEAK), (int)s_top);
-    ui::small(x0, 35, s_top > -60 ? cfg::DANGER : cfg::MUTED, buf);
-
-    if (!s_run) ui::smallFit(150, 35, 82, cfg::WARN, T(S_PAUSED));
-
-    // 扫频进度条：让人知道它在动
+    // 扫频游标：一根细竖线比底部进度条更直观（能直接看出扫到哪个频点）
     if (s_run) {
-        ui::fill(x0, baseY + 4, plotW, 2, cfg::LINE);
-        ui::fill(x0, baseY + 4, (int)((uint32_t)s_idx * plotW / SCAN_CH), 2, cfg::ACCENT);
+        const int cx = x0 + s_idx * slot;
+        ui::canvas.drawFastVLine(cx, topY, baseY - topY, ui::shade(cfg::TEXT, 45));
     }
+
+    // 峰顶读数：放页签下面一行，不再贴在下划线上
+    char buf[24];
+    ui::canvas.setFont(&fonts::efontCN_12);
+    ui::cn(8, 35, cfg::MUTED, T(S_PEAK));
+    const int lw = ui::cnWidth(T(S_PEAK));
+    snprintf(buf, sizeof(buf), "%d dBm", (int)s_top);
+    ui::cn(8 + lw + 6, 35, s_top > -60 ? cfg::DANGER : cfg::TEXT, buf);
+
+    if (!s_run) {
+        ui::cnFit(160, 35, 74, cfg::WARN, T(S_PAUSED));
+    }
+
+    // 频率轴：中心 ±1.5 MHz，三个标签
+    const float c = CapCC1101::bandOf(rf.band());
+    char f1[10], f2[10];
+    snprintf(f1, sizeof(f1), "%.2f", c - 1.5f);
+    snprintf(f2, sizeof(f2), "%.2f", c + 1.5f);
+    // 单位挂在右端数字后面（"435.42 MHz"），比孤立地摆在正中间好读
+    char f3[20];
+    snprintf(f3, sizeof(f3), "%s MHz", f2);
+    ui::canvas.setFont(&fonts::Font0);
+    ui::text(x0, baseY + 5, cfg::DIM, f1);
+    ui::textRight(234, baseY + 5, cfg::DIM, f3);
 
     chrome::hint(i18n::S_HINT_RF_SCAN);
 }
@@ -191,18 +228,18 @@ static void drawCap() {
 
     char buf[48];
 
-    // 第一行：状态 + 段数
-    snprintf(buf, sizeof(buf), "%s  %s %u", armed ? T(S_RF_LISTEN) : T(S_RF_STOPPED),
-             T(S_RF_EDGES), (unsigned)capture::liveEdges());
-    ui::small(10, 36, armed ? cfg::ACCENT : cfg::MUTED, buf);
-
     if (armed) {
-        // 采集中的可视化：ISR 缓冲不对外暴露（避免读到写一半的数组），
-        // 所以这里画的是「边沿数随时间涨」的心跳条 —— 条纹在动就说明真有信号进来，
-        // 一直不动就是没收到任何东西，比空白屏好判断。
+        // 采集中：状态点 + 边沿数，下面是滚动心跳条
+        ui::dot(11, 41, 3, cfg::ACCENT);
+        ui::cn(19, 35, cfg::ACCENT, T(S_RF_LISTEN));
+        snprintf(buf, sizeof(buf), "%s %u", T(S_RF_EDGES), (unsigned)capture::liveEdges());
+        ui::cnFit(120, 35, 114, cfg::MUTED, buf);
+
+        // ISR 缓冲不对外暴露（避免读到写一半的数组），所以画的是「边沿数随时间涨」
+        // 的心跳条 —— 条纹在动就说明真有信号进来，一直不动就是没收到东西。
         const uint16_t n = capture::liveEdges();
-        const int x0 = 10, w = 220, h = 22;
-        ui::panel(x0 - 2, 48, w + 4, h + 2, cfg::BG, cfg::LINE, 2);
+        const int x0 = 10, w = 220, h = 30;
+        ui::panel(x0 - 2, 54, w + 4, h + 4, cfg::BG, cfg::LINE, 3);
 
         static uint16_t hist[36] = {0};
         static uint32_t histAt = 0;
@@ -213,12 +250,13 @@ static void drawCap() {
         }
         for (int i = 0; i < 36; ++i) {
             const uint16_t v = hist[i] > 400 ? 400 : hist[i];
-            const int bh = 2 + (int)((uint32_t)v * (h - 4) / 400);
-            ui::fill(x0 + i * 6, 48 + h - bh, 4, bh, v ? cfg::ACCENT : cfg::LINE);
+            const int bh = 3 + (int)((uint32_t)v * (h - 6) / 400);
+            ui::fill(x0 + i * 6, 56 + h - bh, 4, bh, v > 20 ? cfg::ACCENT : ui::shade(cfg::ACCENT, 30));
         }
 
         snprintf(buf, sizeof(buf), "%s %u", T(S_RF_SEGS), (unsigned)n);
-        ui::small(10, 74, cfg::MUTED, buf);
+        ui::cn(10, 92, cfg::MUTED, buf);
+        ui::cnFit(120, 92, 112, cfg::DIM, T(S_RF_KEEP8S));
 
         chrome::hint(i18n::S_HINT_RF_CAP);
         ui::drawToast(millis());
@@ -226,8 +264,8 @@ static void drawCap() {
     }
 
     if (!capture::hasData()) {
-        ui::cn(10, 54, cfg::MUTED, T(S_NO_CAPTURE));
-        ui::small(10, 76, cfg::DIM, T(S_PRESS_CAPTURE));
+        ui::cn(10, 46, cfg::MUTED, T(S_NO_CAPTURE));
+        ui::small(10, 68, cfg::DIM, T(S_PRESS_CAPTURE));
         chrome::hint(i18n::S_HINT_RF_CAP);
         ui::drawToast(millis());
         return;
@@ -235,27 +273,30 @@ static void drawCap() {
 
     // 解码出数值就用大字，解不出就显示原始波形统计
     if (d.ok) {
-        // 用 Font4（约 26 px）而不是 cnBig：24 bit 的十六进制在这里是主角，
-        // 放大一级就能隔一米看清，还留得下下面两行统计。
+        ui::cn(10, 35, cfg::ACCENT, d.kind);
+        snprintf(buf, sizeof(buf), "%.1f ms", capture::totalUs() / 1000.0f);
+        ui::textRight(232, 35, cfg::MUTED, buf);
+
+        // Font4（约 26 px）：24 bit 的十六进制在这里是主角，隔一米也看得清
         ui::setFont(&fonts::Font4);
-        ui::text(10, 40, cfg::TEXT, d.text);
-        snprintf(buf, sizeof(buf), "%s %u  %s %uus  %s %u", d.kind, (unsigned)d.bits,
+        ui::text(10, 50, cfg::TEXT, d.text);
+
+        snprintf(buf, sizeof(buf), "%s %u    %s %uus    %s %u", T(S_RF_BITS), (unsigned)d.bits,
                  T(S_RF_BASE), (unsigned)d.base_us, T(S_RF_REPS), (unsigned)d.repeats);
-        ui::smallFit(10, 78, 220, cfg::MUTED, buf);
+        ui::cnFit(10, 82, 220, cfg::MUTED, buf);
     } else {
-        ui::cn(10, 52, cfg::WARN, T(S_RAW_WAVE));
-        snprintf(buf, sizeof(buf), "%s %u  %s %uus", T(S_RF_SEGS), (unsigned)capture::data().n,
-                 T(S_RF_BASE), (unsigned)capture::minUs());
-        ui::small(10, 76, cfg::MUTED, buf);
+        ui::cn(10, 35, cfg::WARN, T(S_RAW_WAVE));
+        snprintf(buf, sizeof(buf), "%s %u", T(S_RF_SEGS), (unsigned)capture::data().n);
+        ui::setFont(&fonts::Font4);
+        ui::text(10, 50, cfg::TEXT, buf);
+        snprintf(buf, sizeof(buf), "%s %uus", T(S_RF_BASE), (unsigned)capture::minUs());
+        ui::cnFit(10, 82, 220, cfg::MUTED, buf);
     }
 
-    // 第三行：总时长 / 频段，顺手标出有没有触发满缓冲
-    snprintf(buf, sizeof(buf), "%.1f ms%s", capture::totalUs() / 1000.0f,
-             capture::bufferFull() ? "  FULL" : "");
-    ui::small(10, 92, capture::bufferFull() ? cfg::WARN : cfg::DIM, buf);
+    if (capture::bufferFull()) ui::cn(10, 100, cfg::WARN, "BUFFER FULL");
 
     if (s_msg[0] && millis() - s_msgAt < 1600) {
-        ui::smallFit(120, 92, 110, s_msgCol, s_msg);
+        ui::cnFit(120, 100, 112, s_msgCol, s_msg);
     }
 
     chrome::hint(i18n::S_HINT_RF_CAP);
@@ -355,7 +396,6 @@ bool key(const core::KeyEvent& ev) {
                     core::saveSettings();
                     rf.setBand((CapBand)b);
                     resetPeak();
-                    s_val[0] = -120;
                     for (int i = 0; i < SCAN_CH; ++i) s_val[i] = -120;
                     s_run = (s_tab == TAB_SCAN);
                     say(CapCC1101::bandName((CapBand)b), cfg::ACCENT);

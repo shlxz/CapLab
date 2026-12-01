@@ -28,7 +28,7 @@ void cnf(int x, int y, uint16_t col, const char* fmt, ...);
 void cnBig(int x, int y, uint16_t col, const char* s);
 int  cnWidth(const char* s);
 
-// 10px 中文字库：桌面格子副标题、诊断页表格用，比 12px 省 1/6 宽
+// 10px 中文字库：只用于「次要到可以牺牲」的角标，正文一律 12px
 void small(int x, int y, uint16_t col, const char* s);
 int  smallWidth(const char* s);
 
@@ -41,6 +41,24 @@ void fill(int x, int y, int w, int h, uint16_t col);
 void panel(int x, int y, int w, int h, uint16_t fillCol, uint16_t border, int radius = 3);
 void chip(int x, int y, int w, int h, bool on, const char* label);
 
+// ── 颜色工具 ────────────────────────────────────────────
+// 半透明感靠缩放 RGB565 分量实现：面板底纹、柱体暗部都用它，
+// 比再定义一堆中间色常量好维护。
+uint16_t shade(uint16_t c, uint8_t pct);   // pct 0(黑)..100(原色)
+uint16_t mix(uint16_t a, uint16_t b, uint8_t pct);   // pct 0 -> a, 100 -> b
+
+// ── 小部件 ──────────────────────────────────────────────
+void dot(int x, int y, int r, uint16_t col);
+
+// 进度/电平条：track 底 + 圆角填充 + 可选刻度
+void bar(int x, int y, int w, int h, int pct, uint16_t col);
+void barTicks(int x, int y, int w, int h, int n, uint16_t col);
+
+// 键帽：[ENTER]，用于底部提示条和帮助页
+int  keyW(const char* key);
+void keyCap(int x, int y, const char* key, uint16_t keyCol = cfg::ACCENT);
+
+// 顶部状态条 / 底部提示条
 void statusBar(const char* mode, const char* mid, bool ccOk, bool nfcOk, int bat);
 void hint(const char* s);
 void hintPair(const char* left, const char* right);

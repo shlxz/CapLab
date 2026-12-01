@@ -36,6 +36,7 @@ constexpr uint16_t BG       = rgb(10, 14, 19);     // 深底
 constexpr uint16_t SURFACE  = rgb(19, 26, 34);     // 卡片
 constexpr uint16_t SURFACE2 = rgb(30, 41, 52);     // 选中/次级卡片
 constexpr uint16_t LINE     = rgb(41, 53, 67);     // 分隔线
+constexpr uint16_t TRACK    = rgb(24, 33, 43);     // 进度条/电平条底槽
 constexpr uint16_t TEXT     = rgb(230, 237, 243);
 constexpr uint16_t MUTED    = rgb(139, 152, 165);
 constexpr uint16_t DIM      = rgb(84, 96, 110);

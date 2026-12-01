@@ -1,6 +1,10 @@
 // 设置：亮度 / 音量 / 语言 / 发射许可 / 自动息屏 / 恢复出厂
 //
 // 全部改动立刻生效并写 NVS —— 不做「退出时保存」，断电也不会丢。
+// （写盘由主循环节流，见 core/settings.cpp 的脏标记）
+//
+// 视觉：可调项右边给出「电平条」，开关给「滑块」，只有纯文本项才只写值。
+// 一列数字看不出「这是能调的」，加个控件就一目了然。
 #include <M5Cardputer.h>
 
 #include "cfg.h"
@@ -56,6 +60,15 @@ static void valueText(int i, char* buf, size_t n, uint16_t& col) {
     }
 }
 
+// 滑块开关：轨道 + 圆钮，比「开/关」两个字直观
+static void switchPill(int x, int y, bool on) {
+    const int w = 24, h = 12;
+    ui::canvas.fillRoundRect(x, y, w, h, h / 2, on ? cfg::ACCENT : cfg::TRACK);
+    ui::canvas.drawRoundRect(x, y, w, h, h / 2, on ? cfg::ACCENT : cfg::LINE);
+    const int kx = on ? (x + w - 5) : (x + 5);
+    ui::canvas.fillCircle(kx, y + h / 2, 4, on ? cfg::INK : cfg::DIM);
+}
+
 void enter() {
     s_sel = 0;
     s_confirmReset = false;
@@ -66,23 +79,46 @@ void leave() { s_confirmReset = false; }
 void render(uint32_t now) {
     (void)now;
     chrome::begin(AppId::SETTINGS);
+    Settings& s = core::settings();
 
-    // 6 行 × 16 px 会顶到 y=115，压住底部提示条。改成 15 px 行距、从 17 起，
-    // 末行落在 92..104，和提示条之间留出 14 px 空隙。
+    // 6 行 × 15 px：末行落在 91..105，和提示条（118）之间留 13 px
     for (int i = 0; i < 6; ++i) {
         const int y = 17 + i * 15;
         const bool sel = ((int)s_sel == i);
         if (sel) {
-            ui::panel(3, y - 2, 234, 14, cfg::SURFACE2, cfg::LINE, 3);
-            ui::fill(5, y + 1, 3, 9, cfg::ACCENT);
+            ui::panel(3, y - 2, 234, 15, cfg::SURFACE2, cfg::LINE, 3);
+            ui::fill(4, y, 2, 10, cfg::ACCENT);
         }
         ui::cn(12, y, sel ? cfg::TEXT : cfg::MUTED, TV(kLabel[i]));
 
         char v[16];
         uint16_t col = cfg::TEXT;
         valueText(i, v, sizeof(v), col);
-        ui::setFont(&fonts::efontCN_12);
-        ui::textRight(228, y, col, v);
+
+        switch (i) {
+            case 0:
+            case 1: {
+                // 数值 + 电平条
+                ui::canvas.setFont(&fonts::efontCN_12);
+                ui::textRight(192, y, col, v);
+                const int pct = (i == 0) ? (s.bright * 100 / 255) : (s.vol * 100 / 255);
+                ui::bar(198, y + 3, 32, 6, pct, sel ? col : ui::shade(col, 70));
+                break;
+            }
+            case 3:
+                switchPill(206, y + 1, s.tx);
+                ui::canvas.setFont(&fonts::efontCN_12);
+                ui::textRight(200, y, col, v);
+                break;
+            case 5:
+                ui::canvas.setFont(&fonts::efontCN_12);
+                ui::textRight(228, y, col, ">");
+                break;
+            default:
+                ui::canvas.setFont(&fonts::efontCN_12);
+                ui::textRight(228, y, col, v);
+                break;
+        }
     }
 
     chrome::hint(i18n::S_HINT_APP);

@@ -2,6 +2,8 @@
 //
 // 复用 M0 的扫描结论：每 1.5 秒自动重扫，热插拔 Unit 立刻能看到地址进出。
 // 注意：Grove 被红外页占成 GPIO 时不能抢总线，所以这里只在渲染时扫。
+//
+// 排版：扫到的地址做成芯片（一眼数个儿），下面 6 项系统指标两列对齐。
 #include <M5Cardputer.h>
 
 #include "cfg.h"
@@ -58,9 +60,11 @@ static void fmtUptime(char* b, size_t n) {
              (unsigned long)((sec / 60) % 60), (unsigned long)(sec % 60));
 }
 
-static void smallRight(int xr, int y, uint16_t col, const char* s) {
-    ui::setFont(&fonts::efontCN_10);
-    ui::textRight(xr, y + 2, col, s);
+// 一行指标：标签 10px 靠左，数值 12px 右对齐 —— 两列并排时数值落在同一竖线
+static void kv(int x, int y, const char* label, const char* value, uint16_t col) {
+    ui::small(x, y + 2, cfg::MUTED, label);
+    ui::canvas.setFont(&fonts::efontCN_12);
+    ui::textRight(x + 104, y, col, value);
 }
 
 void render(uint32_t now) {
@@ -72,66 +76,58 @@ void render(uint32_t now) {
     chrome::begin(AppId::DIAG);
 
     // ── Grove 总线 ────────────────────────────────
-    ui::small(6, 21, cfg::ACCENT, T(S_DIAG_I2C));
+    ui::cn(8, 19, cfg::ACCENT, T(S_DIAG_I2C));
     char buf[64];
+    snprintf(buf, sizeof(buf), "%d", s_n);
+    ui::canvas.setFont(&fonts::efontCN_10);
+    ui::textRight(230, 21, cfg::MUTED, buf);
+
     if (s_n == 0) {
-        smallRight(232, 19, cfg::DIM, T(S_DIAG_NONE));
+        ui::cn(8, 34, cfg::DIM, T(S_DIAG_NONE));
     } else {
-        int o = 0;
-        for (int i = 0; i < s_n && o < (int)sizeof(buf) - 5; ++i) {
-            o += snprintf(buf + o, sizeof(buf) - o, "%s0x%02X", i ? " " : "", s_addr[i]);
+        int x = 8;
+        for (int i = 0; i < s_n && i < 5; ++i) {
+            snprintf(buf, sizeof(buf), "0x%02X", s_addr[i]);
+            const bool kn = knownAddr(s_addr[i]);
+            const int w = ui::cnWidth(buf) + 10;
+            ui::panel(x, 33, w, 15, ui::shade(kn ? cfg::ACCENT : cfg::MUTED, 20),
+                      kn ? cfg::ACCENT : cfg::LINE, 7);
+            ui::cn(x + 5, 34, kn ? cfg::ACCENT : cfg::MUTED, buf);
+            x += w + 4;
         }
-        smallRight(232, 19, cfg::TEXT, buf);
     }
 
-    // ── 识别出的 Unit（两列，最多 4 个）────────────
-    int shown = 0;
-    for (int i = 0; i < s_n && shown < 4; ++i) {
-        const i18n::Str nm = unitName(s_addr[i]);
-        const int x = (shown % 2) ? 124 : 6;
-        const int y = 33 + (shown / 2) * 12;
-        char line[40];
-        snprintf(line, sizeof(line), "0x%02X %s", s_addr[i], TV(nm));
-        ui::smallFit(x, y, 108, knownAddr(s_addr[i]) ? cfg::TEXT : cfg::MUTED, line);
-        ++shown;
+    // Unit 名字一行带过：地址芯片只说明「有东西」，名字说明「是什么」
+    char names[64] = {0};
+    int o = 0;
+    for (int i = 0; i < s_n && o < (int)sizeof(names) - 12; ++i) {
+        o += snprintf(names + o, sizeof(names) - o, "%s%s", i ? " · " : "", TV(unitName(s_addr[i])));
     }
-    if (s_n == 0) {
-        ui::small(6, 33, cfg::DIM, T(S_DIAG_NONE));
-    }
+    if (names[0]) ui::smallFit(8, 51, 224, cfg::MUTED, names);
 
-    // ── 分隔 ──────────────────────────────────────
-    ui::canvas.drawFastHLine(6, 60, 228, cfg::LINE);
+    ui::canvas.drawFastHLine(8, 64, 224, cfg::LINE);
 
-    // ── 射频 / NFC ────────────────────────────────
-    ui::small(6, 66, cfg::MUTED, T(S_DIAG_RF));
-    char rfBuf[24];
-    if (rf.present()) snprintf(rfBuf, sizeof(rfBuf), "0x%02X %s", rf.chipVersion(), T(S_OK));
-    else snprintf(rfBuf, sizeof(rfBuf), "%s", T(S_NOT_FOUND));
-    smallRight(112, 64, rf.present() ? cfg::OK : cfg::DANGER, rfBuf);
+    // ── 六项系统指标（两列 × 三行）──────────────
+    char v[32];
 
-    ui::small(124, 66, cfg::MUTED, T(S_DIAG_NFC));
-    char nfcBuf[20];
-    snprintf(nfcBuf, sizeof(nfcBuf), "%s %u/%u", nfc::ready() ? T(S_OK) : T(S_NOT_FOUND),
+    if (rf.present()) snprintf(v, sizeof(v), "0x%02X %s", rf.chipVersion(), T(S_OK));
+    else snprintf(v, sizeof(v), "%s", T(S_NOT_FOUND));
+    kv(8, 67, T(S_DIAG_RF), v, rf.present() ? cfg::OK : cfg::DANGER);
+
+    snprintf(v, sizeof(v), "%s %u/%u", nfc::ready() ? T(S_OK) : T(S_NOT_FOUND),
              nfc::idType(), nfc::idRev());
-    smallRight(232, 64, nfc::ready() ? cfg::OK : cfg::DIM, nfcBuf);
+    kv(122, 67, T(S_DIAG_NFC), v, nfc::ready() ? cfg::OK : cfg::DIM);
 
-    // ── 内存 / 运行时间 ───────────────────────────
-    ui::small(6, 82, cfg::MUTED, T(S_DIAG_HEAP));
-    snprintf(buf, sizeof(buf), "%uK", (unsigned)(ESP.getFreeHeap() / 1024));
-    smallRight(112, 80, cfg::TEXT, buf);
+    snprintf(v, sizeof(v), "%uK", (unsigned)(ESP.getFreeHeap() / 1024));
+    kv(8, 83, T(S_DIAG_HEAP), v, cfg::TEXT);
 
-    ui::small(124, 82, cfg::MUTED, T(S_DIAG_UP));
-    char up[16];
-    fmtUptime(up, sizeof(up));
-    smallRight(232, 80, cfg::TEXT, up);
+    fmtUptime(v, sizeof(v));
+    kv(122, 83, T(S_DIAG_UP), v, cfg::TEXT);
 
-    // ── 电池 / 固件 ───────────────────────────────
-    ui::small(6, 98, cfg::MUTED, T(S_DIAG_BAT));
-    snprintf(buf, sizeof(buf), "%d%%  %.2fV", chrome::bat(), M5.Power.getBatteryVoltage() / 1000.0f);
-    smallRight(112, 96, chrome::bat() > 20 ? cfg::OK : cfg::DANGER, buf);
+    snprintf(v, sizeof(v), "%d%% %.1fV", chrome::bat(), M5.Power.getBatteryVoltage() / 1000.0f);
+    kv(8, 99, T(S_DIAG_BAT), v, chrome::bat() > 20 ? cfg::OK : cfg::DANGER);
 
-    ui::small(124, 98, cfg::MUTED, T(S_DIAG_FW));
-    smallRight(232, 96, cfg::ACCENT, cfg::FW_VERSION);
+    kv(122, 99, T(S_DIAG_FW), cfg::FW_VERSION, cfg::ACCENT);
 
     chrome::hint(i18n::S_DIAG_RESCAN, i18n::S_HINT_APP);
 }

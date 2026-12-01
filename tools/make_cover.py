@@ -137,8 +137,9 @@ def main():
     d.rounded_rectangle([gx, gy, gx + frame.size[0] - 1, gy + frame.size[1] - 1],
                         radius=12, outline=(72, 92, 110), width=2)
 
-    # 右下角再叠一张小图，展示"同屏两个 Unit"
-    sub_path = os.path.join(SHOTS, "rf_scan.png")
+    # 右下角再叠一张小图。用九格桌面而不是频谱页：频谱在无信号时基本是空的，
+    # 桌面一眼就能看出"这是九宫格工具箱"。
+    sub_path = os.path.join(SHOTS, "home.png")
     if os.path.exists(sub_path):
         ssize = (372, 209)
         sframe, smask = screen(sub_path, ssize, radius=8)

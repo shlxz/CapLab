@@ -97,11 +97,14 @@ static void drawLib() {
         const nfc::Tag* t = nfc::libGet(i);
         if (!t) continue;
         const int col = i / 4, row = i % 4;
-        const int x = 8 + col * 116;
-        const int y = 32 + row * 17;
+        const int x = 10 + col * 116;
+        const int y = 34 + row * 17;
         const bool sel = (i == s_libSel);
 
-        if (sel) ui::panel(x - 3, y - 2, 112, 15, cfg::SURFACE2, cfg::LINE, 2);
+        if (sel) {
+            ui::panel(x - 4, y - 3, 112, 16, cfg::SURFACE2, cfg::LINE, 3);
+            ui::fill(x - 3, y - 1, 2, 12, cfg::ACCENT);
+        }
 
         char buf[32];
         uidText(*t, buf, sizeof(buf));
@@ -117,8 +120,8 @@ static void drawLib() {
     const nfc::Tag* st = nfc::libGet(s_libSel);
     if (st) {
         char buf[48];
-        snprintf(buf, sizeof(buf), "%s  %u B", nfc::tagTypeName(st->typeCode), (unsigned)st->userLen);
-        ui::small(10, 102, cfg::ACCENT, buf);
+        snprintf(buf, sizeof(buf), "%s   %u B", nfc::tagTypeName(st->typeCode), (unsigned)st->userLen);
+        ui::cnFit(10, 102, 220, cfg::ACCENT, buf);
     }
 
     chrome::hint(i18n::S_HINT_NFC_LIB);
@@ -127,26 +130,30 @@ static void drawLib() {
 static void drawEmu(uint32_t now) {
     const bool run = nfc::emuRunning();
 
-    // 大标签：一眼看出现在是不是在骗读卡器
-    ui::cnBig(10, 26, run ? cfg::OK : cfg::DIM, run ? T(S_EMU_ON) : T(S_EMU_OFF));
+    // 大标签 + 状态点：一眼看出现在是不是在骗读卡器
+    ui::dot(14, 33, 4, run ? cfg::OK : cfg::DIM);
+    ui::cnBig(24, 26, run ? cfg::OK : cfg::DIM, run ? T(S_EMU_ON) : T(S_EMU_OFF));
 
     char buf[48];
     snprintf(buf, sizeof(buf), "%s %u", T(S_HITS), (unsigned)nfc::emuHits());
-    ui::small(10, 50, cfg::MUTED, buf);
+    ui::textRight(230, 30, cfg::MUTED, buf);
 
     // 被读的瞬间闪一下，手机贴上去时能看见反馈
     if (run && nfc::emuFrames() && (now / 150) % 2 == 0) {
-        ui::canvas.fillCircle(210, 34, 6, cfg::OK);
+        ui::canvas.drawCircle(212, 33, 6, cfg::OK);
+        ui::canvas.drawCircle(212, 33, 4, ui::shade(cfg::OK, 60));
     }
 
-    ui::smallFit(10, 68, 220, cfg::DIM, nfc::emuUidText());
-    ui::smallFit(10, 84, 220, cfg::DIM, nfc::cloneSummary());
+    ui::panel(10, 52, 220, 24, cfg::SURFACE, cfg::LINE, 3);
+    ui::smallFit(17, 58, 206, cfg::MUTED, nfc::emuUidText());
+
+    ui::cnFit(10, 84, 220, cfg::DIM, nfc::cloneSummary());
 
     chrome::hint(i18n::S_HINT_NFC_EMU);
 }
 
 void render(uint32_t now) {
-    chrome::begin(AppId::NFC);
+    chrome::begin(AppId::NFC, "ST25R3916");
 
     if (!nfc::ready()) {
         ui::cn(10, 44, cfg::MUTED, T(S_NFC_OFF));
@@ -169,17 +176,25 @@ void render(uint32_t now) {
 
     if (s_found) {
         char buf[48];
-        ui::cn(10, 22, cfg::ACCENT, nfc::tagTypeName(s_tag.typeCode));
 
+        // 卡类型做成胶囊，和红外页的协议标签同一套语言
+        const char* tn = nfc::tagTypeName(s_tag.typeCode);
+        const int tw = ui::cnWidth(tn) + 14;
+        ui::panel(10, 20, tw, 15, ui::shade(cfg::ACCENT, 22), cfg::ACCENT, 7);
+        ui::cn(17, 21, cfg::ACCENT, tn);
+
+        // UID 用等宽 16px：读卡时最想核对的就是它
         uidText(s_tag, buf, sizeof(buf));
-        ui::small(10, 44, cfg::TEXT, buf);
+        ui::canvas.setFont(&fonts::Font2);
+        ui::text(10, 42, cfg::TEXT, buf);
 
         snprintf(buf, sizeof(buf), "%s %u B", T(S_NFC_CAP), (unsigned)s_tag.userLen);
-        ui::small(10, 61, cfg::MUTED, buf);
+        ui::cn(10, 64, cfg::MUTED, buf);
 
         if (s_tag.userLen) {
             const bool can = nfc::supported(s_tag);
-            ui::small(10, 78, can ? cfg::OK : cfg::DANGER,
+            ui::dot(15, 85, 3, can ? cfg::OK : cfg::DANGER);
+            ui::cnFit(22, 79, 206, can ? cfg::OK : cfg::DANGER,
                       can ? T(S_READ_OK) : T(S_NFC_UNSUPPORTED));
         }
 
@@ -189,18 +204,20 @@ void render(uint32_t now) {
     }
 
     // 等待态
-    ui::cn(10, 30, cfg::TEXT, T(S_PLACE_TAG));
-    ui::small(10, 52, cfg::MUTED, T(S_BACK_SIDE));
+    ui::cnBig(10, 28, cfg::TEXT, T(S_PLACE_TAG));
+    ui::cn(10, 56, cfg::MUTED, T(S_BACK_SIDE));
 
     char buf[40];
     snprintf(buf, sizeof(buf), T(S_TRIES), (unsigned)s_tries);
-    ui::small(10, 70, cfg::DIM, buf);
+    ui::small(10, 76, cfg::MUTED, buf);
 
-    // 流动小方块：证明轮询在跑
-    const int ph = (int)((now / 110) % 8);
-    for (int i = 0; i < 4; ++i) {
-        ui::canvas.fillRect(10 + ((ph + i) % 8) * 6, 88, 5, 3,
-                            i == 0 ? cfg::ACCENT : cfg::LINE);
+    // 不定长进度条：一段亮块来回滑，证明轮询还在跑（卡了会停住）
+    {
+        const int bw = 44, track = 220, span = track - bw;
+        const int ph = (int)((now / 9) % (2 * span));
+        const int bx = 10 + (ph < span ? ph : 2 * span - ph);
+        ui::fill(10, 96, track, 4, cfg::TRACK);
+        ui::fill(bx, 96, bw, 4, cfg::ACCENT);
     }
 
     chrome::hint(i18n::S_HINT_NFC_MAIN);

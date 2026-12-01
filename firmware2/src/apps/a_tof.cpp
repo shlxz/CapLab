@@ -1,8 +1,10 @@
 // 测距 App：Laser ToF（实测 VL53L1X，4 m 量程）
 //
-// 数值用 Font7 大字号（48 px），配合一条 0–4 m 的水平条，
-// 站远了也能看清。滤波只做 5 点滑动平均：VL53L1X 单次抖动 ±10 mm，
-// 平均太少会跳，太多会迟钝。
+// 数值用 Font6 大字号（约 40 px），配一条 0–4 m 的带刻度标尺，站远了也能看清。
+// 滤波只做 5 点滑动平均：VL53L1X 单次抖动 ±10 mm，平均太少会跳，太多会迟钝。
+//
+// 排版注意：大字号从 y=20 起 —— 之前放在 y=10，数字直接盖住了状态条上的
+// 「测距」标题，一进页面就像花屏。
 #include <M5Cardputer.h>
 
 #include "cfg.h"
@@ -41,23 +43,27 @@ static uint16_t avgValue() {
     return (uint16_t)(sum / s_avgN);
 }
 
-static void drawBar(int x, int y, int w, int h, uint16_t mm) {
+// 标尺：底槽 + 圆角填充 + 每米一道刻度 + 刻度下的 1/2/3 m 标签
+static void drawRuler(int x, int y, int w, int h, uint16_t mm) {
     const uint16_t MAXMM = 4000;
-    ui::canvas.fillRoundRect(x, y, w, h, 3, cfg::SURFACE);
-    ui::canvas.drawRoundRect(x, y, w, h, 3, cfg::LINE);
+    const uint16_t col = mm < 300 ? cfg::DANGER : (mm < 1200 ? cfg::OK : cfg::ACCENT);
+    int pct = (int)((uint32_t)mm * 100 / MAXMM);
+    ui::bar(x, y, w, h, pct, col);
 
-    int fill = (int)((uint32_t)mm * (w - 2) / MAXMM);
-    if (fill < 1 && mm) fill = 1;
-    if (fill > w - 2) fill = w - 2;
-    if (fill > 0) {
-        const uint16_t col = mm < 300 ? cfg::DANGER : (mm < 1200 ? cfg::OK : cfg::ACCENT);
-        ui::canvas.fillRoundRect(x + 1, y + 1, fill, h - 2, 2, col);
-    }
-    // 1 / 2 / 3 m 刻度
     for (int m = 1; m <= 3; ++m) {
         const int tx = x + m * (w - 2) / 4 + 1;
-        ui::canvas.drawFastVLine(tx, y + h - 4, 3, cfg::DIM);
+        ui::canvas.drawFastVLine(tx, y, h, ui::shade(cfg::BG, 55));
     }
+
+    ui::canvas.setFont(&fonts::efontCN_10);
+    for (int m = 1; m <= 3; ++m) {
+        const int tx = x + m * (w - 2) / 4 + 1;
+        char b[8];
+        snprintf(b, sizeof(b), "%d", m);
+        ui::textf(tx - 3, y + h + 2, cfg::DIM, "%s", b);
+    }
+    ui::text(10, y + h + 2, cfg::DIM, "0");
+    ui::textRight(x + w, y + h + 2, cfg::DIM, "4m");
 }
 
 void enter() {
@@ -73,7 +79,7 @@ void enter() {
 void leave() {}
 
 void render(uint32_t now) {
-    chrome::begin(AppId::TOF);
+    chrome::begin(AppId::TOF, "VL53L1X");
 
     if (!hal::tof::present()) {
         if (now >= s_nextTry) {
@@ -81,8 +87,8 @@ void render(uint32_t now) {
             s_nextTry = now + 2000;
         }
         ui::cn(10, 44, cfg::MUTED, T(S_UNIT_MISSING));
-        ui::small(10, 62, cfg::DIM, T(S_UNIT_PLUG_HINT));
-        ui::small(10, 80, cfg::DIM, "VL53L1X 0x29");
+        ui::small(10, 64, cfg::DIM, T(S_UNIT_PLUG_HINT));
+        ui::small(10, 82, cfg::DIM, "VL53L1X 0x29");
         chrome::hint(i18n::S_HINT_APP);
         return;
     }
@@ -101,20 +107,25 @@ void render(uint32_t now) {
     }
 
     char buf[24];
-    snprintf(buf, sizeof(buf), "%u", (unsigned)s_shown);
-    // Font6（约 35 px 高）是这屏能放下的最大字号，4 位数约占 105 px
-    ui::setFont(&fonts::Font6);
-    ui::text(10, 10, s_r.ok ? cfg::TEXT : cfg::DIM, buf);
-    const int vw = ui::width(buf);
-    ui::cn(10 + vw + 6, 20, cfg::MUTED, "mm");
+    if (s_shown) {
+        snprintf(buf, sizeof(buf), "%u", (unsigned)s_shown);
+        ui::setFont(&fonts::Font6);
+        ui::text(10, 20, s_r.ok ? cfg::TEXT : cfg::DIM, buf);
+        const int vw = ui::width(buf);
+        ui::cn(10 + vw + 5, 44, cfg::MUTED, "mm");
+    } else {
+        ui::setFont(&fonts::Font6);
+        ui::text(10, 20, cfg::DIM, "--");
+        ui::cn(60, 44, cfg::MUTED, "mm");
+    }
 
     // 小号 cm 读数放数字下方，方便和卷尺直接对
     if (s_r.ok && s_shown) {
         snprintf(buf, sizeof(buf), "%.1f cm", s_shown / 10.0f);
-        ui::cn(10, 50, cfg::MUTED, buf);
+        ui::cn(10, 60, cfg::MUTED, buf);
     }
 
-    drawBar(10, 72, 220, 9, s_shown);
+    drawRuler(10, 76, 220, 9, s_shown);
 
     i18n::Str st = i18n::S_NONE;
     if (!s_r.ok) {
@@ -125,11 +136,15 @@ void render(uint32_t now) {
             default: st = (s_samples ? i18n::S_TOF_FAR : i18n::S_TOF_WAIT); break;
         }
     }
+
+    // 状态行：底部一条浅色分隔，让「读数区 / 状态区」分开
+    ui::canvas.drawFastHLine(10, 98, 220, cfg::LINE);
     if (st != i18n::S_NONE) {
-        ui::small(10, 88, cfg::WARN, TV(st));
+        ui::cn(10, 101, cfg::WARN, TV(st));
     } else {
         snprintf(buf, sizeof(buf), "%s %.1f cm", T(S_TOF_AVG), s_shown / 10.0f);
-        ui::small(10, 88, cfg::MUTED, buf);
+        ui::cn(10, 101, cfg::MUTED, buf);
+        ui::cn(150, 101, cfg::DIM, T(S_TOF_5AVG));
     }
 
     chrome::hint(i18n::S_HINT_APP);

@@ -47,28 +47,27 @@ static void drawHelp() {
     // 两列：左列全局键（哪一屏都生效），右列各屏专用键（底部提示条上也有）。
     // 1.x 的帮助是一列到底，2.0 多了 R/C/E/L/S 这些字母键，一列放不下。
     struct Row { const char* k; const char* v; };
-    const Row left[6] = {
+    const Row left[5] = {
         {"H", T(S_H_HELP)},   {"G", T(S_H_LANG)},     {"ENTER", T(S_H_CONFIRM)},
-        {"DEL", T(S_H_BACK)}, {";  .", T(S_H_UPDOWN)}, {",  /", T(S_H_LR)},
+        {"DEL", T(S_H_BACK)}, {"; .", T(S_H_UPDOWN)},
     };
-    const Row right[6] = {
-        {"1 - 9", T(S_H_NUM)},    {"1 - 4", T(S_H_DIRECT)}, {"R", T(S_H_RESEND)},
-        {"C", T(S_H_CLEAR)},      {"E", T(S_H_EMU2)},       {"L", T(S_H_LIB)},
+    const Row right[5] = {
+        {"1-9", T(S_H_NUM)},   {"1-4", T(S_H_DIRECT)}, {"R", T(S_H_RESEND)},
+        {"C", T(S_H_CLEAR)},   {"L", T(S_H_LIB)},
     };
 
-    // 12px 而不是 10px：10px 的 efontCN 在这个尺寸下笔画糊成一团，
-    // 两列并排时"确认""直选"这类字几乎认不出。12px 只够放 5 行，就把
-    // 全局键和专用键各留 5 条最常用的。
+    // 键名一律画成键帽，和底部提示条同一套语言 ——
+    // 1.x/2.0 早期这里是一列纯文本，键和说明长得一样，扫读时要逐个看。
     ui::cn(8, 20, cfg::ACCENT, T(S_COL_GLOBAL));
     ui::cn(124, 20, cfg::ACCENT, T(S_COL_APP));
     ui::canvas.drawFastHLine(8, 34, 224, cfg::LINE);
 
     for (int i = 0; i < 5; ++i) {
-        const int y = 38 + i * 15;
-        ui::cn(8, y, cfg::TEXT, left[i].k);
-        ui::cnFit(46, y, 74, cfg::MUTED, left[i].v);
-        ui::cn(124, y, cfg::TEXT, right[i].k);
-        ui::cnFit(162, y, 74, cfg::MUTED, right[i].v);
+        const int y = 37 + i * 16;
+        ui::keyCap(8, y, left[i].k);
+        ui::cnFit(52, y, 68, cfg::MUTED, left[i].v);
+        ui::keyCap(124, y, right[i].k);
+        ui::cnFit(168, y, 66, cfg::MUTED, right[i].v);
     }
 
     ui::hintPair(T(S_HINT_HELP_L), T(S_HINT_HELP_R));
@@ -284,6 +283,22 @@ static void cliExec(char* line) {
         int h0 = ui::canvas.fontHeight();
         Serial.printf("FONTS cn10 h=%d w=%d | cn12 h=%d w=%d | cn16 h=%d | font0 h=%d\n", h10, w10,
                       h12, w12, h16, h0);
+        return;
+    }
+
+    if (!strcmp(cmd, "tw")) {
+        // 量宽：textWidth 与实际落笔宽度对不上时，右对齐元素会贴边被裁。
+        // 用法：tw 100%   → 三档字体各报一次 textWidth
+        if (!arg) { Serial.println("ERR tw"); return; }
+        ui::canvas.setFont(&fonts::efontCN_10);
+        int w10 = ui::canvas.textWidth(arg);
+        ui::canvas.setFont(&fonts::efontCN_12);
+        int w12 = ui::canvas.textWidth(arg);
+        ui::canvas.setFont(&fonts::efontCN_16);
+        int w16 = ui::canvas.textWidth(arg);
+        ui::canvas.setFont(&fonts::Font0);
+        int w0 = ui::canvas.textWidth(arg);
+        Serial.printf("TW \"%s\" cn10=%d cn12=%d cn16=%d font0=%d\n", arg, w10, w12, w16, w0);
         return;
     }
 
