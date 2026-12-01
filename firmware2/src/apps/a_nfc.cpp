@@ -28,15 +28,10 @@ static bool      s_lib = false;
 static int       s_libSel = 0;
 static uint32_t  s_nextPoll = 0;
 static uint32_t  s_tries = 0;
-static char      s_msg[44] = "";
-static uint16_t  s_msgCol = cfg::TEXT;
-static uint32_t  s_msgAt = 0;
-
-static void say(const char* m, uint16_t col) {
-    snprintf(s_msg, sizeof(s_msg), "%s", m);
-    s_msgCol = col;
-    s_msgAt = millis();
-}
+// 反馈统一走全局 toast。等待态这块屏没有位置放状态行，早先只把文字塞进
+// 一个静态缓冲却从没画出来 —— 空卡库按 E、存卡、删卡、保存失败全是
+// 「按了没反应」。
+static void say(const char* m, uint16_t col) { ui::toast(m, col); }
 
 static void uidText(const nfc::Tag& t, char* buf, size_t n) {
     size_t o = 0;
@@ -226,7 +221,11 @@ void render(uint32_t now) {
 
 // ── 按键 ────────────────────────────────────────────────
 static void saveFound() {
-    if (!s_found) return;
+    // 还没读到卡就按 ENTER：以前是直接 return，用户看到的是完全没反应。
+    if (!s_found) {
+        say(T(S_NFC_NO_TAG), cfg::MUTED);
+        return;
+    }
     if (!nfc::supported(s_tag)) {
         // SAK 0x08 / 0x09 / 0x18 都是 MIFARE Classic 家族：没有 Crypto1，
         // 读不出扇区数据，也模拟不了。单独说清楚，免得被当成固件坏了。
@@ -265,6 +264,8 @@ bool key(const core::KeyEvent& ev) {
                 char buf[40];
                 snprintf(buf, sizeof(buf), T(S_USING_CARD), s_libSel + 1);
                 say(buf, cfg::OK);
+            } else {
+                say(T(S_NFC_LIB_EMPTY), cfg::MUTED);
             }
             return true;
         }
@@ -272,6 +273,8 @@ bool key(const core::KeyEvent& ev) {
             if (nfc::libRemove(s_libSel)) {
                 if (s_libSel >= nfc::libCount() && s_libSel > 0) --s_libSel;
                 say(T(S_DELETED), cfg::MUTED);
+            } else {
+                say(T(S_NFC_LIB_EMPTY), cfg::MUTED);
             }
             return true;
         }

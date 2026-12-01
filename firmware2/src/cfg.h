@@ -5,7 +5,7 @@
 namespace cfg {
 
 // 出包前改这里：桌面角标、boot 日志、诊断页共用同一个版本号
-constexpr const char* FW_VERSION = "2.0.0";
+constexpr const char* FW_VERSION = "2.0.1";
 
 constexpr int W = 240;
 constexpr int H = 135;

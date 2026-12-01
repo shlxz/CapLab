@@ -16,6 +16,17 @@ import dev  # noqa: E402
 
 PAGES = ["home", "rf", "nfc", "env", "ir", "tof", "dash", "settings", "diag", "about"]
 
+
+def expected_version():
+    """从 cfg.h 读版本号，别在这里再写一份 —— 改版本时最容易漏的就是副本。"""
+    cfg = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
+                       "firmware2", "src", "cfg.h")
+    try:
+        m = re.search(r'FW_VERSION\s*=\s*"([^"]+)"', open(cfg, encoding="utf-8").read())
+        return m.group(1) if m else None
+    except OSError:
+        return None
+
 fails = []
 oks = []
 
@@ -72,10 +83,11 @@ def main():
     print("\n== 1. 版本与基础状态 ==")
     d, raw = stat(ser)
     print("  " + raw.strip().replace("\n", "\n  "))
-    if d.get("fw") == "2.0.0":
-        ok("fw=2.0.0")
+    want = expected_version()
+    if want and d.get("fw") == want:
+        ok(f"fw={want}")
     else:
-        bad(f"fw={d.get('fw')} 期望 2.0.0")
+        bad(f"fw={d.get('fw')} 期望 {want}")
     if d.get("cc") == "1" and d.get("nfc") == "1":
         ok("Cap 在线 (cc=1 nfc=1)")
     else:

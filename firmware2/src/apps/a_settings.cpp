@@ -186,7 +186,12 @@ bool key(const core::KeyEvent& ev) {
                 core::saveSettings();
                 ui::toast(s.tx ? T(S_TX_ARM_ANT) : T(S_TX_LOCKED), s.tx ? cfg::WARN : cfg::OK);
             } else if ((int)s_sel == 5) {
-                if (!s_confirmReset) {
+                // 确认态只在 3 秒内算数。原来只看 s_confirmReset 这个布尔量，
+                // 误按一次 ENTER 之后状态一直挂在那里，过几分钟再随手按一下
+                // ENTER 就会把亮度/音量/语言全抹掉 —— 这个时间戳本来是留给
+                // 超时用的，补上。
+                const bool fresh = s_confirmReset && (uint32_t)(millis() - s_confirmAt) < 3000;
+                if (!fresh) {
                     s_confirmReset = true;
                     s_confirmAt = millis();
                     ui::toast(T(S_RESET_CONFIRM), cfg::WARN);

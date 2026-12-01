@@ -64,7 +64,7 @@
     X(S_HINT_WAIT, "DEL 返回    ENTER 取消", "DEL Back   ENTER Cancel") \
     X(S_NO_TIMEOUT, "不贴就一直等", "No timeout") \
     X(S_PLACE_TAG_BIG, "请贴卡", "Place tag") \
-    X(S_BACK_SIDE, "放到背面读卡区", "Back of device") \
+    X(S_BACK_SIDE, "背面感应 · 读到自动收录", "Back antenna - auto-save") \
     X(S_HINT_NFC, "ENTER 收录    空格 重扫", "ENTER Save   SPACE Rescan") \
     X(S_D_READ, "D 读取内容", "D Read NDEF") \
     X(S_NO_NDEF, "无 NDEF 内容", "No NDEF") \
@@ -239,6 +239,7 @@
     X(S_HINT_NFC_EMU, "ENTER 收录  E 停模拟  L 卡库", "ENTER Save  E Stop  L Lib") \
     X(S_HINT_NFC_LIB, "; . 选  ENTER 用  D 删  L 关", "; . Move  ENTER Use  D Del  L Close") \
     X(S_NFC_LIB_EMPTY, "卡库是空的", "Library empty") \
+    X(S_NFC_NO_TAG, "还没读到卡", "No tag yet") \
     X(S_NFC_EMU_START, "模拟已开 · 手机贴上来", "Emu on - tap phone") \
     X(S_NFC_EMU_STOP, "模拟已停", "Emu off") \
     X(S_NFC_UNSUPPORTED, "这张卡不能克隆", "Not clonable") \

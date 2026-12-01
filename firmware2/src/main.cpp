@@ -27,6 +27,12 @@
 
 CapCC1101 rf;
 
+// 射频页的 tab/扫频状态（a_rf.cpp 里定义，统计行要打出来）
+namespace app_rf {
+bool onCapTab();
+bool scanning();
+}  // namespace app_rf
+
 static uint32_t s_lastFrame = 0;
 static char     s_lastKey[24] = "-";
 static bool     s_helpOpen = false;
@@ -230,6 +236,8 @@ static void cmdStat() {
                   (unsigned)ESP.getFreeHeap());
     Serial.printf("NAV app=%d sel=%u key=[%s]\n", (int)core::nav::current(),
                   (unsigned)core::homeSel(), s_lastKey);
+    // tab 是 static、进出页面都保留，光看屏幕推不出来，回归脚本要靠这行
+    Serial.printf("RF tab=%d run=%d\n", (int)app_rf::onCapTab(), (int)app_rf::scanning());
 
     // 采集侧现场：按 ENTER 到底有没有真的进入守候、有没有边沿进来，看一眼就知道
     Serial.printf("CAP armed=%d edges=%u raw=%u segs=%u has=%d ok=%d disarm=%u\n",
@@ -256,7 +264,7 @@ static void cmdStat() {
 
 static void cmdHelp() {
     Serial.println("CMDS: help stat snap ui <home|rf|nfc|env|ir|tof|dash|settings|diag|about>");
-    Serial.println("      open <n> back home sel <n> key <c> lang [zh|en] i2c bright <n>");
+    Serial.println("      open <n> back home sel <n> key <c> ch <c> lang [zh|en] i2c bright <n>");
     Serial.println("      demo (synthetic EV1527 into capture buffer)");
 }
 
@@ -372,6 +380,18 @@ static void cliExec(char* line) {
         else { ev.type = core::KeyEvent::CHAR; ev.ch = c; }
         onEvent(ev);
         Serial.println("OK key");
+        return;
+    }
+
+    // key 里 e/d/s/u/n/l/r 被方向键占用，NFC 的 E(模拟)/D(删卡)、IR 的 S(发送)
+    // 这类字母键就没法注入。测这些分支用 ch —— 永远是字面字符。
+    if (!strcmp(cmd, "ch")) {
+        if (!arg || !arg[0]) { Serial.println("ERR ch"); return; }
+        core::KeyEvent ev;
+        ev.type = core::KeyEvent::CHAR;
+        ev.ch = arg[0];
+        onEvent(ev);
+        Serial.printf("OK ch %c\n", arg[0]);
         return;
     }
 

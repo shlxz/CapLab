@@ -261,7 +261,9 @@ static void drawCap() {
         const uint16_t shown = (n < 5) ? 0 : n;
         ui::dot(11, 41, 3, cfg::ACCENT);
         ui::cn(19, 35, cfg::ACCENT, T(S_RF_LISTEN));
-        snprintf(buf, sizeof(buf), "%s %u", T(S_RF_EDGES), (unsigned)n);
+        // 打印的是 shown 而不是 n：<5 个边沿下面会写「还没收到边沿」，
+        // 右上角再写着「边沿 1」就是自己打自己脸。
+        snprintf(buf, sizeof(buf), "%s %u", T(S_RF_EDGES), (unsigned)shown);
         ui::cnFit(150, 35, 84, shown ? cfg::TEXT : cfg::DIM, buf);
 
         // ISR 缓冲不对外暴露（避免读到写一半的数组），所以画的是「边沿数随时间涨」
@@ -288,7 +290,11 @@ static void drawCap() {
         if (shown == 0 && held > 1200) {
             ui::cnFit(10, 92, 224, cfg::WARN, T(S_RF_NO_EDGE));
         } else {
-            snprintf(buf, sizeof(buf), "%s %u", T(S_RF_SEGS), (unsigned)n);
+            // 右上角已经是「边沿 N」，这里再写一遍同一个数没意义 ——
+            // 换成缓冲占用：1400 段填满就会丢后面的码，值不值得继续等一眼可见。
+            // 用 shown 不用 n：和右上角保持同一口径，否则一边 0 一边 1。
+            snprintf(buf, sizeof(buf), "%s %u/%u", T(S_RF_SEGS), (unsigned)shown,
+                     (unsigned)CAP_MAX_SEG);
             ui::cn(10, 92, cfg::MUTED, buf);
             snprintf(buf, sizeof(buf), T(S_RF_LEFT),
                      (unsigned)(8 - (held > 8000 ? 8000 : held) / 1000));
@@ -477,5 +483,10 @@ bool key(const core::KeyEvent& ev) {
             return false;
     }
 }
+
+// 串口回归用：射频页当前停在哪个 tab、频谱有没有在扫。
+// 这两个状态是 static、跨进出保留的，测试脚本光看屏幕推不出来。
+bool onCapTab() { return s_tab == TAB_CAP; }
+bool scanning() { return s_run; }
 
 }  // namespace app_rf

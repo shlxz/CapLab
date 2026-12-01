@@ -424,15 +424,18 @@ void toast(const char* msg, uint16_t col) {
 void drawToast(uint32_t now) {
     if (!s_toast[0] || (int32_t)(now - s_toastUntil) > 0) return;
     canvas.setFont(&fonts::efontCN_12);
-    int w = canvas.textWidth(s_toast) + 16;
-    if (w > cfg::W - 8) w = cfg::W - 8;
-    int x = (cfg::W - w) / 2;
-    int y = cfg::HINT_Y - 28;
-    canvas.fillRoundRect(x, y, w, 22, 4, cfg::SURFACE2);
-    canvas.drawRoundRect(x, y, w, 22, 4, s_toastCol);
+    // toast 压到底部提示条上，而不是往上挪 28 px：上面那条位置正好盖住
+    // 最后一屏内容（设置页第 6 行「恢复出厂」、诊断末行），而确认类 toast
+    // 恰恰是在这些行上触发的 —— 挡住正在操作的那一项最要命。
+    // 整条压满宽度：只画一个小圆角框的话，提示条左右两侧的半个键帽会从旁边
+    // 露出来，看着像没画完。
+    const int y = cfg::H - 24;
+    canvas.fillRect(0, y, cfg::W, 24, cfg::SURFACE2);
+    canvas.drawFastHLine(0, y, cfg::W, s_toastCol);
+
     int tw = canvas.textWidth(s_toast);
     canvas.setTextColor(s_toastCol);
-    canvas.drawString(s_toast, x + (w - tw) / 2, y + 4);
+    canvas.drawString(s_toast, (cfg::W - tw) / 2, y + 6);
 }
 
 const uint8_t* framebuffer(size_t& bytes) {
