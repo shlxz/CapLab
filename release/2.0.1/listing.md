@@ -73,26 +73,32 @@ regulated in your region; transmit only on frequencies you are allowed to use,
 and only with your own devices or with explicit permission.
 ```
 
-## Version notes / Changelog（粘贴用）
+## Version notes / 版本说明（本次版本，只贴这一段）
+
+M5Burner 的版本说明只记这一次改动，不要把历史版本堆进来。
 
 ```
-2.0.1 - feedback and layout fixes
+2.0.1
 
 Fixed
-- Factory reset now asks for confirmation within 3 seconds. Before, a single
-  accidental ENTER left the prompt armed forever, so a much later ENTER could
-  wipe brightness, volume and language without warning.
-- The NFC screen finally reports what happened. Empty library, no tag in front,
-  save failure and delete all used to write into a buffer that was never drawn,
-  so keys looked dead. Messages now appear as a bottom toast.
-- Toasts no longer cover the row you are working on. The settings confirm for
-  "Factory reset" used to sit exactly on top of the sixth row; toasts are now a
-  full-width bar over the hint strip.
-- The radio listening screen no longer prints the same counter twice. The lower
-  line now shows buffer occupancy (segments used out of 1400) instead.
-- The NFC idle screen no longer says "place the tag" twice; the subtitle now
-  points at the back antenna and mentions auto-save.
+- Factory reset confirmation now expires 3 seconds after it appears. A stray
+  ENTER minutes later could previously wipe brightness, volume and language
+  without any warning.
+- The NFC screen shows its messages again. Empty library, no tag in front,
+  save failure and delete used to write into a buffer that was never drawn,
+  so every key looked dead.
+- Toasts moved to the bottom bar. The factory-reset confirmation used to sit
+  exactly on top of the sixth settings row; the diagnostic last row had the
+  same problem.
+- The radio listening screen shows buffer usage (segments / 1400) on the lower
+  line instead of printing the edge counter a second time under another label.
+- The NFC idle subtitle no longer repeats "place the tag". It now points at
+  the back antenna and says tags are saved automatically.
+```
 
+## 首次上架才需要：2.0.0 完整说明（可选，别贴进 2.0.1 的版本说明）
+
+```
 2.0.0 - Unit toolkit
 
 New
