@@ -1,34 +1,44 @@
-# CapLab 2.0.1 安装包
+# CapLab 2.0.1
 
-Cardputer ADV 的 Unit 工具箱固件。九格桌面，一屏一件事，全离线、全键盘操作。
+A pocket toolkit for M5Stack Units, built for the Cardputer ADV. Nine-cell home grid, one screen per job, everything offline and keyboard-driven — no touch, no nested menus, no companion app.
 
-- **射频**：315 / 433 / 868 / 915 MHz 32 通道 RSSI 频谱 + 峰值保持；sub-GHz 采集、PWM 解码、RMT 精确重放（需 Cap CC1101，U219）
-- **NFC**：读 NFC-A，8 槽卡库存 flash，用真实 UID 模拟 Type 2 Tag（NTAG21x / Ultralight）（需 Cap NFC）
-- **环境**：ENV III（SHT30 + QMP6988）温湿度、气压、海拔，每秒刷新
-- **红外**：IR Unit 学遥控器，解 NEC 地址/命令，软件 38 kHz 载波回发
-- **测距**：Laser ToF（VL53L1X）大字读数 + 0–4 m 刻度
-- **仪表盘**：环境 + 测距同屏，带在线指示
-- **设置**：亮度 / 音量 / 中英切换 / 发射许可 / 自动息屏 / 恢复出厂
-- **诊断**：Grove 总线扫描与器件识别、射频与 NFC 芯片状态、heap、运行时长
+## What's inside
 
-按键：`H` 帮助、`G` 切中英、`ENTER` 主操作、`DEL` 返回、`;` `,` `.` `/` 移动、`1`–`9` 直选格子（射频页 `1`–`4` 切频段）。
+- **Radio** — 32-channel RSSI spectrum around 315 / 433 / 868 / 915 MHz with peak hold, plus sub-GHz capture, PWM decoding and precise replay through the RMT peripheral. Needs the Cap CC1101 (U219) on the rear header.
+- **NFC** — reads NFC-A tags, keeps an 8-slot card library in flash, and emulates Type 2 Tags (NTAG21x / Ultralight) with the real UID. Needs the Cap NFC.
+- **Climate** — ENV III (SHT30 + QMP6988): temperature, humidity, pressure and altitude, refreshed once a second.
+- **IR** — learn a remote with the IR Unit, decode NEC into address and command, send it back on a software 38 kHz carrier. Live edge counter and an 8-cell progress bar while learning.
+- **ToF** — Laser ToF (VL53L1X) range in large digits over a 0–4 m bar.
+- **Dash** — climate and distance on one screen, with online indicators for both.
+- **Setup** — brightness, volume, language, TX permit, auto screen-off, factory reset.
+- **Diag** — Grove bus scan with unit identification, radio and NFC chip status, free heap and uptime. Hot-plug a Unit and watch the address appear.
 
-## 下载哪个
+## Keys
 
-| 文件 | 用途 | 烧录地址 |
+`H` help · `G` switch language · `ENTER` primary action · `DEL` back · `;` `,` `.` `/` move · `1`–`9` jump to a home cell · `1`–`4` switch band on the radio screen.
+
+The UI is bilingual (Simplified Chinese / English). Press `G` anywhere; the choice survives a reboot.
+
+## Which file do I want
+
+| File | Use | Flash at |
 |---|---|---|
-| `CapLab-2.0.1-full.bin` | **M5Burner / esptool / WebBurner** —— 整片镜像，含 bootloader + 分区表 + otadata + app | `0x0` |
-| `CapLab-2.0.1-app.bin` | **M5Launcher**（SD 卡安装）—— 只有 app 段，沿用 Launcher 的分区表 | `0x10000` |
-| `CapLab-2.0.1-m5burner.zip` | M5Burner 桌面客户端「添加自定义固件」（json + 四段分文件 + 封面） | 客户端自动 |
-| `CapLab-2.0.1-cover.png` | 上架封面 1600×900 | — |
+| `CapLab-2.0.1-full.bin` | **M5Burner / esptool / WebBurner** — merged image with bootloader, partition table, otadata and app | `0x0` |
+| `CapLab-2.0.1-app.bin` | **M5Launcher** — app segment only, uses Launcher's own partition scheme | `0x10000` |
+| `CapLab-2.0.1-m5burner.zip` | M5Burner desktop client, "add custom firmware" (json + four segments + cover) | client decides |
+| `CapLab-2.0.1-cover.png` | Store cover, 1600×900 | — |
 
-两个 bin 出自同一份源码，功能完全一致。**不要用 app.bin 走 M5Burner**，从 `0x0` 写只有 app 段的镜像会报 `Invalid image block, can't boot`。
+Both bins come from the same source; the only difference is the flash address. **Do not feed `app.bin` to M5Burner** — writing an app-only image at `0x0` fails with `Invalid image block, can't boot`.
 
-## 烧录
+## Flashing
 
-M5Launcher：把 `CapLab-2.0.1-app.bin` 拷到 SD 卡 `apps/` 目录 → 进 Launcher → SD Card → 选中安装。
+M5Launcher: copy `CapLab-2.0.1-app.bin` to the SD card, then SD → select → Install. Or add the direct URL below under Favorites and install over OTA:
 
-esptool：
+```
+https://github.com/shlxz/CapLab/releases/download/v2.0.1/CapLab-2.0.1-app.bin
+```
+
+esptool:
 
 ```
 esptool.py --chip esp32s3 -p COMx -b 115200 write_flash \
@@ -36,9 +46,9 @@ esptool.py --chip esp32s3 -p COMx -b 115200 write_flash \
   0x0 CapLab-2.0.1-full.bin
 ```
 
-不需要按 G0，命令会自动复位。设置、最后一段采集波形、卡库存 NVS，刷写不丢，且与 CapLab 1.5.x 共用。
+No need to hold G0; the command resets the board itself. Settings, the last captured waveform and the card library live in NVS, so they survive a reflash and are shared with CapLab 1.5.x.
 
-## 校验
+## Checksums
 
 ```
 f579eb14ef33834f9ab7b6be919ba920a2752d2b3a59e69952a61dcd8123d352  CapLab-2.0.1-app.bin
@@ -46,40 +56,51 @@ d25eb430b2f68ebf6457386b22cdc487350d5295207111eb49c87a2587b4450d  CapLab-2.0.1-f
 6d961c76141c6a2f7f87989f7b2758d59ea47c5af5ace2c87290305632087ea5  CapLab-2.0.1-m5burner.zip
 ```
 
-## 2.0.1 变更
+## Changes in 2.0.1
 
 Fixed
-- 恢复出厂的确认态现在 3 秒内有效。之前一次误按 ENTER 会让确认态一直挂着，几分钟后再随手按一下就把亮度、音量、语言全抹掉。
-- NFC 页终于会报告结果了。空卡库、没读到卡、存卡失败、删卡原先都写进一个从不绘制的缓冲，按键看起来是坏的。现在统一走底部 toast。
-- toast 不再压住正在操作的那一行。「恢复出厂」的确认框原先正好盖住设置第 6 行，现在改成底部通栏。
-- 射频守候态不再把同一个计数印两遍，下面一行改成缓冲占用（段 n / 1400）。
-- NFC 等待态不再把「贴卡」说两遍，副行改成指向背面天线并说明自动收录。
+- Factory reset now asks for confirmation within 3 seconds. Before, a single accidental ENTER left the prompt armed forever, so a much later ENTER could wipe brightness, volume and language without warning.
+- The NFC screen finally reports what happened. Empty library, no tag in front, save failure and delete all used to write into a buffer that was never drawn, so keys looked dead. Messages now appear as a bottom toast.
+- Toasts no longer cover the row you are working on. The settings confirm for "Factory reset" used to sit exactly on top of the sixth row; toasts are now a full-width bar over the hint strip.
+- The radio listening screen no longer prints the same counter twice. The lower line now shows buffer occupancy (segments used out of 1400).
+- The NFC idle screen no longer says "place the tag" twice; the subtitle now points at the back antenna and mentions auto-save.
 
-## 2.0.0 变更
+## Changes in 2.0.0
 
 New
-- 九格桌面取代旧的六项菜单，每个 Unit 一屏、一套按键。
-- 射频页把频谱扫描与采集/重放合成一页，方向键切换，`1`–`4` 切频段。
-- 红外页：学遥控器、解 NEC 地址/命令、38 kHz 回发，学习时有实时边沿计数和 8 格进度条。
-- NFC 页：轮询 → 预览 → ENTER 存卡（不再首次读到就自动存），8 槽卡库可选中、删除。
-- 仪表盘同屏显示 ENV III 与 ToF，带在线指示。
-- 设置新增自动息屏（15/30/60/120 秒），任意键唤醒且这次按键被吞掉，不会误触下层界面。
-- 亮度与音量改为最多每 1.5 秒写一次 NVS（原先是每次按键都写），减少 flash 磨损。
+- Nine-cell home grid replacing the old six-item menu; every unit has its own screen and its own keys.
+- The radio screen merges the spectrum sweep and the capture/replay page into one place, switched with the arrow keys. Bands change with 1–4.
+- IR screen: learn a remote, decode NEC address/command, resend on a 38 kHz carrier. Live pulse counter and an 8-cell progress bar while learning.
+- NFC screen: poll, preview a tag, then press ENTER to save it — no more auto-saving on first read. 8-slot library with select and delete.
+- Dashboard shows ENV III and ToF together with online indicators.
+- Settings gained auto screen-off (15/30/60/120 s). Any key wakes the screen and the wake-up keypress is swallowed, so it cannot trigger the screen underneath.
+- Brightness and volume now write to NVS at most once every 1.5 s instead of on every keypress, to spare flash wear.
 
 Fixed
-- 诊断页英文版「Firmware」与版本号重叠。
-- 设置行不再顶到下方提示条。
-- 串口 `stat` 不再在红外页持有 Grove 总线为 GPIO 时抢占总线（原先会静默杀掉红外监听）。
+- Diagnostics no longer overlaps "Firmware" with the version string in English.
+- Settings rows no longer run into the bottom hint bar.
+- The serial `stat` command no longer steals the Grove bus while the IR screen holds it as GPIO, which used to kill the IR listener silently.
 
-## 硬件
+## Hardware
 
-Cardputer ADV（ESP32-S3，8 MB flash，无 PSRAM）。可选：Cap CC1101 & NFC（U219）、ENV III、Laser ToF、IR Unit、Unit Hub。
+Cardputer ADV (ESP32-S3, 8 MB flash, no PSRAM).
 
-## 注意
+Optional: Cap CC1101 & NFC (U219), ENV III, Laser ToF, IR Unit, Unit Hub.
 
-- 不支持 MIFARE Classic 克隆（无 Crypto1），界面上会直说而不是静默失败。
-- sub-GHz 重放在部分地区受管制。只在你被允许的频率上发射，且仅限自有设备或已获授权。
+Verified on a real device: Cap CC1101 reports version `0x14`, the ST25R3916 front end reports type 5 / rev 2, ENV III reads 23.8 °C / 52.9 %RH / 1022.6 hPa, ToF reads 1910 mm, and ENV III + ToF stay on the bus at the same time through a Unit Hub.
 
-## 声明
+## Notes
 
-本项目是个人作品，与 M5Stack 官方无关。Unit 产品的兼容性基于实机测试：Cap CC1101 报 version `0x14`，ST25R3916 报 type 5 / rev 2，ENV III 读 23.8 ℃ / 52.9 %RH / 1022.6 hPa，ToF 读 1910 mm，ENV III 与 ToF 经 Unit Hub 可同时在线。
+- MIFARE Classic cloning is not supported (no Crypto1). The UI says so instead of failing quietly.
+- Sub-GHz replaying may be regulated where you live. Transmit only on frequencies you are allowed to use, and only with your own devices or with explicit permission.
+- This is a personal project, not an official M5Stack product.
+
+---
+
+## 中文说明
+
+CapLab 2.0 把 Cardputer ADV 变成 M5Stack Unit 随身工具箱：九格桌面、一屏一件事、全离线全键盘操作。射频（频谱 / sub-GHz 采集与重放）、NFC（读卡 / 卡库 / 模拟）、环境、红外、测距、仪表盘、设置、诊断，共九页。
+
+**装哪个**：`full.bin` 给 M5Burner / esptool（写 `0x0`）；`app.bin` 给 M5Launcher（写 `0x10000`，或拷 SD 卡 `apps/` 目录）。别把 `app.bin` 传进 M5Burner，会报 `Invalid image block, can't boot`。
+
+2.0.1 修了五个问题：恢复出厂确认态不再永久挂着、NFC 页的操作反馈不再丢失、toast 不再压住正在操作的那一行、射频守候态不再把同一个计数印两遍、NFC 等待态不再重复「贴卡」。
