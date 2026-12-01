@@ -255,8 +255,8 @@ void begin(CapCC1101* drv) {
     s_dec = Decoded{};
 }
 
-void arm() {
-    if (!s_rf || s_armed) return;
+bool arm() {
+    if (!s_rf || s_armed) return false;
     isr_cnt = 0;
     isr_full = false;
     isr_raw = 0;
@@ -267,10 +267,12 @@ void arm() {
     s_rf->enterOokRx();
     attachInterrupt(digitalPinToInterrupt(CAP_PIN_GDO0), gdoISR, CHANGE);
     s_armed = true;
+    return true;
 }
 
 void disarm() {
     if (!s_armed) return;
+    Serial.printf("[cap] disarm #%u\n", (unsigned)(s_disarmCount + 1));
     s_disarmCount++;
     detachInterrupt(digitalPinToInterrupt(CAP_PIN_GDO0));
     s_armed = false;
@@ -294,7 +296,7 @@ uint16_t maxUs() { return s_max; }
 uint32_t totalUs() { return s_total; }
 
 void clear() {
-    if (s_armed) disarm();
+    if (s_armed) { Serial.println("[cap] clear-disarm"); disarm(); }
     s_data.n = 0;
     s_dec = Decoded{};
     s_min = s_max = 0;

@@ -218,6 +218,9 @@
     X(S_RF_SEGS, "段", "segs") \
     X(S_RF_BITS, "位", "bits") \
     X(S_RF_KEEP8S, "8 秒后自动停", "auto-stop in 8s") \
+    X(S_RF_NO_EDGE, "还没收到边沿 · 按一下遥控器", "No edges yet - press a remote") \
+    X(S_RF_LEFT, "剩 %us", "%us left") \
+    X(S_HINT_RF_ARMED, "ENTER 停止  R 重放  C 清空", "ENTER Stop  R Play  C Clr") \
     X(S_RF_LISTEN, "守候中", "Listening") \
     X(S_RF_STOPPED, "已停止", "Stopped") \
     X(S_HINT_RF_SCAN, "ENTER 暂停  C 清峰  < > 换页", "ENTER Pause  C Clr  < > Tab") \

@@ -145,7 +145,8 @@ void render(uint32_t now) {
     snprintf(buf, sizeof(buf), "%s %u", T(S_RF_EDGES), (unsigned)f.edges);
     ui::cnFit(10, 101, 120, cfg::MUTED, buf);
 
-    if (s_msg[0] && now - s_msgAt < 1600) {
+    // 有符号差：s_msgAt 是按键里用 millis() 记的，可能比本帧的 now 还新
+    if (s_msg[0] && (int32_t)(now - s_msgAt) < 1600 && (int32_t)(now - s_msgAt) > -2000) {
         ui::cnFit(120, 101, 112, s_msgCol, s_msg);
     }
 

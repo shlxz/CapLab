@@ -83,6 +83,7 @@ static void sweepStep() {
 // 扫频时要独占芯片，采集必须停
 static void stopCapture() {
     if (capture::armed()) {
+        Serial.println("[rf] stopCapture");
         capture::disarm();
         capture::save();
     }
@@ -95,7 +96,10 @@ static void startCapture() {
     }
     s_run = false;              // 停扫频，把芯片让给采集
     capture::clear();
-    capture::arm();
+    if (!capture::arm()) {      // 以前这里是 void，失败了界面上一点反应都没有
+        say(T(S_RF_NO_CAP), cfg::DANGER);
+        return;
+    }
     s_armedAt = millis();
     say(T(S_RF_LISTEN), cfg::ACCENT);
 }
@@ -116,10 +120,12 @@ static void drawTabs() {
     ui::canvas.fillRoundRect(6, y, total, h, h / 2, cfg::SURFACE);
     ui::canvas.drawRoundRect(6, y, total, h, h / 2, cfg::LINE);
 
+    // 药丸必须占满整个 tab 高度：原来内缩 2 px 只剩 10 px，而 12 px 的字
+    // 上下笔画落在药丸外面（深色 INK 画在深色底上），选中项看着就是一团糊字。
     int x = 6 + 2;
     for (int i = 0; i < 2; ++i) {
         const bool on = ((int)s_tab == i);
-        if (on) ui::canvas.fillRoundRect(x, y + 2, w[i], h - 4, (h - 4) / 2, cfg::ACCENT);
+        if (on) ui::canvas.fillRoundRect(x, y, w[i], h, h / 2, cfg::ACCENT);
         ui::setFont(&fonts::efontCN_12);
         const int tw = ui::width(names[i]);
         ui::text(x + (w[i] - tw) / 2, y + 1, on ? cfg::INK : cfg::MUTED, names[i]);
@@ -221,6 +227,18 @@ static void drawScan() {
     chrome::hint(i18n::S_HINT_RF_SCAN);
 }
 
+// 底部状态行：所有分支共用同一个位置。
+//
+// 原先只有「有数据」那一支画 s_msg，于是按下 ENTER 后 8 秒自动收工、
+// 一帧都没收到时，页面悄悄退回「还没有采集 / 按 ENTER 开始采集」——
+// 和按之前一模一样，看着就像「按了没反应」。现在守候、无数据、有数据
+// 三种状态都会把结论写在同一行上。
+static void drawStatusLine(int y, uint32_t holdMs = 6000) {
+    if (!s_msg[0]) return;
+    if ((uint32_t)(millis() - s_msgAt) > holdMs) return;
+    ui::cnFit(10, y, 224, s_msgCol, s_msg);
+}
+
 static void drawCap() {
     if (!rf.present()) {
         ui::cn(10, 44, cfg::MUTED, T(S_RF_NO_CAP));
@@ -235,16 +253,20 @@ static void drawCap() {
     char buf[48];
 
     if (armed) {
-        // 采集中：状态点 + 边沿数，下面是滚动心跳条
+        // 采集中：状态点 + 边沿数。边沿数是判断「到底有没有东西进来」的
+        // 唯一硬指标，所以放到右上角固定位置，并且一直是 0 时给出原因提示。
+        const uint16_t n = capture::liveEdges();
+        // <5 个边沿当作毛刺：计数器也按 0 显示，否则右上角写「边沿 1」、
+        // 下面又提示「还没收到边沿」，两句话自相矛盾。
+        const uint16_t shown = (n < 5) ? 0 : n;
         ui::dot(11, 41, 3, cfg::ACCENT);
         ui::cn(19, 35, cfg::ACCENT, T(S_RF_LISTEN));
-        snprintf(buf, sizeof(buf), "%s %u", T(S_RF_EDGES), (unsigned)capture::liveEdges());
-        ui::cnFit(120, 35, 114, cfg::MUTED, buf);
+        snprintf(buf, sizeof(buf), "%s %u", T(S_RF_EDGES), (unsigned)n);
+        ui::cnFit(150, 35, 84, shown ? cfg::TEXT : cfg::DIM, buf);
 
         // ISR 缓冲不对外暴露（避免读到写一半的数组），所以画的是「边沿数随时间涨」
         // 的心跳条 —— 条纹在动就说明真有信号进来，一直不动就是没收到东西。
-        const uint16_t n = capture::liveEdges();
-        const int x0 = 10, w = 220, h = 30;
+        const int x0 = 10, w = 220, h = 28;
         ui::panel(x0 - 2, 54, w + 4, h + 4, cfg::BG, cfg::LINE, 3);
 
         static uint16_t hist[36] = {0};
@@ -260,11 +282,20 @@ static void drawCap() {
             ui::fill(x0 + i * 6, 56 + h - bh, 4, bh, v > 20 ? cfg::ACCENT : ui::shade(cfg::ACCENT, 30));
         }
 
-        snprintf(buf, sizeof(buf), "%s %u", T(S_RF_SEGS), (unsigned)n);
-        ui::cn(10, 92, cfg::MUTED, buf);
-        ui::cnFit(120, 92, 112, cfg::DIM, T(S_RF_KEEP8S));
+        // 守候 1.2 秒还是零边沿：直接把原因写在屏上，别让人对着空图猜
+        const uint32_t held = millis() - s_armedAt;
+        // 边沿数 < 5 基本是前端毛刺（真实遥控一帧约 67 个边沿）
+        if (shown == 0 && held > 1200) {
+            ui::cnFit(10, 92, 224, cfg::WARN, T(S_RF_NO_EDGE));
+        } else {
+            snprintf(buf, sizeof(buf), "%s %u", T(S_RF_SEGS), (unsigned)n);
+            ui::cn(10, 92, cfg::MUTED, buf);
+            snprintf(buf, sizeof(buf), T(S_RF_LEFT),
+                     (unsigned)(8 - (held > 8000 ? 8000 : held) / 1000));
+            ui::cnFit(96, 92, 138, cfg::DIM, buf);
+        }
 
-        chrome::hint(i18n::S_HINT_RF_CAP);
+        chrome::hint(i18n::S_HINT_RF_ARMED);
         ui::drawToast(millis());
         return;
     }
@@ -272,6 +303,9 @@ static void drawCap() {
     if (!capture::hasData()) {
         ui::cn(10, 46, cfg::MUTED, T(S_NO_CAPTURE));
         ui::small(10, 68, cfg::DIM, T(S_PRESS_CAPTURE));
+        // 上一次采集的结论（没收到信号 / 已清空 / 没有 Cap）留在这里，
+        // 不能因为「没采到数据」就不显示，否则用户拿不到任何反馈。
+        drawStatusLine(92);
         chrome::hint(i18n::S_HINT_RF_CAP);
         ui::drawToast(millis());
         return;
@@ -301,9 +335,7 @@ static void drawCap() {
 
     if (capture::bufferFull()) ui::cn(10, 100, cfg::WARN, "BUFFER FULL");
 
-    if (s_msg[0] && millis() - s_msgAt < 1600) {
-        ui::cnFit(120, 100, 112, s_msgCol, s_msg);
-    }
+    drawStatusLine(100);
 
     chrome::hint(i18n::S_HINT_RF_CAP);
     ui::drawToast(millis());
@@ -326,6 +358,7 @@ void leave() {
     // 离开射频页必须停采集：中断还在跑会一直吃 CPU，回桌面也停不下来。
     // 已经采到东西就存一份，拔电也不会丢（和 1.5.1 的行为一致）。
     if (capture::armed()) {
+        Serial.println("[rf] leave");
         capture::disarm();
         capture::save();
     }
@@ -337,7 +370,13 @@ void tick(uint32_t now) {
     if (core::nav::current() != AppId::RF) return;
 
     // 采集超时自动收工：按住不放会把中断喂满，8 秒已经能收好几帧重复码
-    if (capture::armed() && now - s_armedAt > 8000) {
+    //
+    // 这里必须用有符号差：主循环是在开头取 now，按键处理排在它后面，
+    // startCapture() 里记的 s_armedAt 会比 now 还大几微秒。直接写
+    // `now - s_armedAt > 8000` 会得到 0xFFFFFFFD 这样的回绕值，
+    // 于是「刚按下 ENTER 就立刻超时收工」—— 表现就是按了完全没反应。
+    if (capture::armed() && (int32_t)(now - s_armedAt) > 8000) {
+        Serial.printf("[rf] tick timeout d=%u\n", (unsigned)(now - s_armedAt));
         capture::disarm();
         capture::save();
         say(capture::hasData() ? T(S_CAPTURE_DONE) : T(S_NO_SIG),
@@ -384,6 +423,7 @@ bool key(const core::KeyEvent& ev) {
                 s_run = !s_run;
                 say(s_run ? T(S_SCANNING) : T(S_PAUSED), s_run ? cfg::ACCENT : cfg::WARN);
             } else if (capture::armed()) {
+                Serial.println("[rf] ENTER stop");
                 capture::disarm();
                 capture::save();
                 say(capture::hasData() ? T(S_CAPTURE_DONE) : T(S_NO_SIG),
@@ -413,7 +453,7 @@ bool key(const core::KeyEvent& ev) {
                     resetPeak();
                     say(T(S_PEAK), cfg::MUTED);
                 } else {
-                    if (capture::armed()) capture::disarm();
+                    if (capture::armed()) { Serial.println("[rf] C disarm"); capture::disarm(); }
                     capture::clear();
                     say(T(S_CAP_CLEARED), cfg::OK);
                 }

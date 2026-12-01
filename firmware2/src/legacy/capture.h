@@ -31,7 +31,7 @@ namespace capture {
 
 void begin(CapCC1101* drv);
 
-void arm();
+bool arm();   // false = 驱动没就绪或已在采集
 void disarm();
 bool armed();
 uint16_t liveEdges();

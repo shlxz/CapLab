@@ -231,6 +231,13 @@ static void cmdStat() {
     Serial.printf("NAV app=%d sel=%u key=[%s]\n", (int)core::nav::current(),
                   (unsigned)core::homeSel(), s_lastKey);
 
+    // 采集侧现场：按 ENTER 到底有没有真的进入守候、有没有边沿进来，看一眼就知道
+    Serial.printf("CAP armed=%d edges=%u raw=%u segs=%u has=%d ok=%d disarm=%u\n",
+                  (int)capture::armed(), (unsigned)capture::liveEdges(),
+                  (unsigned)capture::rawEdges(), (unsigned)capture::data().n,
+                  (int)capture::hasData(), (int)capture::decoded().ok,
+                  (unsigned)capture::disarmCount());
+
     // 总线现状：和诊断页同源，串口也能直接看到。
     // 注意不能硬扫 —— Grove 被红外页占成 GPIO 时，acquireI2C() 会把引脚从
     // 中断采集手里抢走，正在等的遥控器就再也不会响应了。
