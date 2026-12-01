@@ -56,27 +56,33 @@ d25eb430b2f68ebf6457386b22cdc487350d5295207111eb49c87a2587b4450d  CapLab-2.0.1-f
 6d961c76141c6a2f7f87989f7b2758d59ea47c5af5ace2c87290305632087ea5  CapLab-2.0.1-m5burner.zip
 ```
 
-## Changes in 2.0.1
+## Changes since 1.5.1
 
-Fixed
-- Factory reset now asks for confirmation within 3 seconds. Before, a single accidental ENTER left the prompt armed forever, so a much later ENTER could wipe brightness, volume and language without warning.
-- The NFC screen finally reports what happened. Empty library, no tag in front, save failure and delete all used to write into a buffer that was never drawn, so keys looked dead. Messages now appear as a bottom toast.
-- Toasts no longer cover the row you are working on. The settings confirm for "Factory reset" used to sit exactly on top of the sixth row; toasts are now a full-width bar over the hint strip.
-- The radio listening screen no longer prints the same counter twice. The lower line now shows buffer occupancy (segments used out of 1400).
-- The NFC idle screen no longer says "place the tag" twice; the subtitle now points at the back antenna and mentions auto-save.
-
-## Changes in 2.0.0
+This release jumps straight from 1.5.1 to 2.0.1; 2.0.0 was never published separately, so everything below is new since 1.5.1.
 
 New
-- Nine-cell home grid replacing the old six-item menu; every unit has its own screen and its own keys.
-- The radio screen merges the spectrum sweep and the capture/replay page into one place, switched with the arrow keys. Bands change with 1–4.
-- IR screen: learn a remote, decode NEC address/command, resend on a 38 kHz carrier. Live pulse counter and an 8-cell progress bar while learning.
-- NFC screen: poll, preview a tag, then press ENTER to save it — no more auto-saving on first read. 8-slot library with select and delete.
-- Dashboard shows ENV III and ToF together with online indicators.
-- Settings gained auto screen-off (15/30/60/120 s). Any key wakes the screen and the wake-up keypress is swallowed, so it cannot trigger the screen underneath.
-- Brightness and volume now write to NVS at most once every 1.5 s instead of on every keypress, to spare flash wear.
+- Nine-cell home grid replacing the six-item menu, one screen per unit.
+- IR screen: learn a remote, decode NEC address/command, resend on a 38 kHz carrier, with a live edge counter and progress bar while learning.
+- Climate screen for ENV III: temperature, humidity, pressure and altitude.
+- Laser ranging screen for the ToF unit, large digits over a 0–4 m scale.
+- Dashboard showing climate and distance together, with online indicators.
+- Separate setup screen: brightness, volume, language, TX permit and auto screen-off (15/30/60/120 s). Any key wakes the screen without also triggering the screen underneath.
+- Diagnostics screen: Grove bus scan with unit identification, chip status, free heap and uptime.
+- About screen with version, flash layout and hardware presence.
+- Radio screen merges the spectrum sweep and capture/replay into one place, switched with the arrow keys; 1–4 changes band.
+
+Changed
+- NFC no longer saves the first tag it sees. Poll, preview, then press ENTER to keep it. The 8-slot library gains select and delete.
+- Movement keys are now `;` `,` `.` `/` (four-way) and `1`–`9` for home shortcuts, up from `;` `.` and `1`–`6`.
+- Brightness and volume write to NVS at most once every 1.5 s instead of on every keypress, to spare flash wear.
+- The old system-info page split into setup, diagnostics and about.
 
 Fixed
+- Factory reset confirmation now expires 3 seconds after it appears. Before, a single accidental ENTER left the prompt armed forever, so a much later ENTER could wipe brightness, volume and language without warning.
+- The NFC screen finally reports what happened. Empty library, no tag in front, save failure and delete all used to write into a buffer that was never drawn, so keys looked dead. Messages now appear as a bottom toast.
+- Toasts no longer cover the row you are working on. The settings confirm for "Factory reset" sat exactly on top of the sixth row; the diagnostic last row had the same problem.
+- The radio listening screen printed the same counter twice under two labels; the lower line now shows buffer occupancy (segments used out of 1400).
+- The NFC idle subtitle no longer says "place the tag" twice; it now points at the back antenna and mentions auto-save.
 - Diagnostics no longer overlaps "Firmware" with the version string in English.
 - Settings rows no longer run into the bottom hint bar.
 - The serial `stat` command no longer steals the Grove bus while the IR screen holds it as GPIO, which used to kill the IR listener silently.
@@ -101,6 +107,8 @@ Verified on a real device: Cap CC1101 reports version `0x14`, the ST25R3916 fron
 
 CapLab 2.0 把 Cardputer ADV 变成 M5Stack Unit 随身工具箱：九格桌面、一屏一件事、全离线全键盘操作。射频（频谱 / sub-GHz 采集与重放）、NFC（读卡 / 卡库 / 模拟）、环境、红外、测距、仪表盘、设置、诊断，共九页。
 
-**装哪个**：`full.bin` 给 M5Burner / esptool（写 `0x0`）；`app.bin` 给 M5Launcher（写 `0x10000`，或拷 SD 卡 `apps/` 目录）。别把 `app.bin` 传进 M5Burner，会报 `Invalid image block, can't boot`。
+**这是从 1.5.1 直接跳到 2.0.1**，2.0.0 没单独发布，所以变更说明里的内容都是相对 1.5.1 的。
 
-2.0.1 修了五个问题：恢复出厂确认态不再永久挂着、NFC 页的操作反馈不再丢失、toast 不再压住正在操作的那一行、射频守候态不再把同一个计数印两遍、NFC 等待态不再重复「贴卡」。
+装哪个：`full.bin` 给 M5Burner / esptool（写 `0x0`）；`app.bin` 给 M5Launcher（写 `0x10000`，或拷 SD 卡 `apps/` 目录）。别把 `app.bin` 传进 M5Burner，会报 `Invalid image block, can't boot`。
+
+从 1.5.1 到 2.0.1 的主要变化：六项菜单换成九格桌面，新增红外、环境、测距、仪表盘四页（射频与 NFC 各自合成一页），原来的系统信息拆成设置、诊断、关于；NFC 改成先预览、按 ENTER 才存卡；顺带修了恢复出厂确认态不过期、NFC 反馈丢失、toast 遮挡正在操作的行等八个问题。
