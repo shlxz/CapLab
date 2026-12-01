@@ -180,6 +180,12 @@ static void drawScan() {
         }
     }
 
+    // 竖向网格：没有信号时整片是空的，看着像渲染失败；
+    // 每 8 个通道一条极淡的线，至少能把「扫了 32 个点」表达出来
+    for (int i = 8; i < SCAN_CH; i += 8) {
+        ui::canvas.drawFastVLine(x0 + i * slot, topY, baseY - topY, ui::shade(cfg::LINE, 55));
+    }
+
     ui::canvas.drawFastHLine(x0, baseY, plotW, cfg::LINE);
 
     // 扫频游标：一根细竖线比底部进度条更直观（能直接看出扫到哪个频点）

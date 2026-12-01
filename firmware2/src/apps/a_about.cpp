@@ -79,9 +79,9 @@ void render(uint32_t now) {
         ui::textRight(232, y + 2, cfg::DIM, rows[i].addr);
     }
 
-    // 合规说明单独隔一条线：不然 12 px 同色字紧跟第四行，读起来像第五个硬件
-    ui::canvas.drawFastHLine(10, 94, 222, ui::shade(cfg::LINE, 70));
-    ui::cnFit(10, 99, 222, cfg::MUTED, T(S_ABOUT_TIP));
+    // 合规说明不画分隔线：四行硬件的行距是 6.5 px，隔线只会多出一条更挤的横线。
+    // 靠「没有圆点 + MUTED 色」区分它是一句说明，而不是第五个硬件。
+    ui::cnFit(10, 97, 222, cfg::MUTED, T(S_ABOUT_TIP));
 
     chrome::hint(i18n::S_HINT_APP);
 }

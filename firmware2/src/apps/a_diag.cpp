@@ -60,9 +60,11 @@ static void fmtUptime(char* b, size_t n) {
              (unsigned long)((sec / 60) % 60), (unsigned long)(sec % 60));
 }
 
-// 一行指标：标签 10px 靠左，数值 12px 右对齐 —— 两列并排时数值落在同一竖线
+// 一行指标：标签 12px 靠左，数值 12px 右对齐 —— 两列并排时数值落在同一竖线。
+// 10px 中文在这块屏上笔画会糊（"射频"认成"射"），前提是放得下：
+// 最长的一组是 "可用内存"(48) + "152K"(24)，104 px 内还剩 32 px。
 static void kv(int x, int y, const char* label, const char* value, uint16_t col) {
-    ui::small(x, y + 2, cfg::MUTED, label);
+    ui::cn(x, y, cfg::MUTED, label);
     ui::canvas.setFont(&fonts::efontCN_12);
     ui::textRight(x + 104, y, col, value);
 }
