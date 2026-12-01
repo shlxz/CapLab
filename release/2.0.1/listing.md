@@ -1,6 +1,13 @@
 # CapLab v2.0.1 — WebBurner 上架表单（可直接复制）
 
-填写地址：<https://burner.m5stack.com> → 右上角登录 M5Stack 社区账号 → **Developer ▸ Upload firmware**
+填写地址：<https://burner.m5stack.com> → 登录 M5Stack 社区账号 → 头像菜单 **Developer Center**（`/developer`）
+
+> **两个入口别搞混**（前端路由已核实）：
+> - 已有 CapLab 条目、只是发新版本 → 进 `/developer` → 点 CapLab → Versions → **New version**
+>   （`/developer/firmware/<id>/versions/new`）
+> - 首次上架、还没有条目 → `/developer/firmware/upload`
+>
+> 已有条目时误点 Upload firmware 会建出第二个同名固件，列表里出现两条 CapLab。
 
 | 字段 | 填入内容 |
 |---|---|
