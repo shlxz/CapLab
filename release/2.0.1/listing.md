@@ -33,67 +33,42 @@
 > `Invalid image block, can't boot`。`full.bin` 已含 bootloader + 分区表 + otadata + app 四段，
 > 静态校验过 `0x0` 头 `0xE9`、`0x8000` 魔数 `0xAA50`、`0xE000` otadata、`0x10000` app 头 `0xE9`。
 
-## 固件描述（Description，粘贴用）
+## 固件描述（线上描述字段，整段粘贴）
+
+> **当前线上描述还是 1.5.1 那版**，其中两句已经和 2.0 的行为矛盾：
+> 「hold a tag near the reader and it is cloned automatically」——2.0 改成先预览、按 ENTER 才存；
+> 「SPACE start-stop, ; and . move selection, 1-6 menu shortcuts」——现在是 ENTER 启停、
+> `;` `,` `.` `/` 四方向、`1`–`9` 直选。下面这段已改正，并补上 2.0 新增的页面。
+> 改的地方：Developer Center → CapLab → Edit（`/developer/firmware/<id>/edit`）→ Description。
 
 ```
 CapLab - Sub-GHz and NFC lab firmware for M5Stack Cardputer ADV with the Cap CC1101 & NFC cap (U219).
 
 Built for the U219 cap, which brings a CC1101 sub-GHz transceiver and an ST25R3916 NFC front end on one board. Bruce does not initialise this cap (POWER_EN and RF_SW are missing), so the driver and UI were written from scratch.
 
-Version 2 keeps that core and turns it into a pocket toolkit: the six-item menu became a nine-cell grid, one screen per job, with climate, IR and laser ranging added alongside radio, NFC and diagnostics. Everything is offline, keyboard-driven and bilingual.
-```
+Version 2 turns it into a pocket toolkit: the six-item menu became a nine-cell grid. Radio, NFC and diagnostics stay; climate (ENV III), IR, laser ranging (ToF), a combined dashboard, a setup page and an about page are new.
 
-## 功能列表（Features，粘贴用）
-
-```
-HOME
-Nine-cell grid: radio, NFC, climate, IR, laser ranging, dashboard, setup, diagnostics, about. Arrow keys move, ENTER opens, 1-9 jump straight in.
-
-RADIO (Cap CC1101)
-- 32-channel RSSI spectrum sweep on 315 / 433 / 868 / 915 MHz with peak hold.
-- Sub-GHz capture with PWM and raw decoding, replayed through the RMT peripheral for accurate timing.
-- 1-4 switch band; arrow keys switch between the spectrum and the capture page.
-
-NFC (ST25R3916)
-- NFC-A tag reading: UID, ATQA, SAK and NDEF.
-- Full-dump cloning of Type 2 Tags (NTAG213/215/216, Ultralight) into an 8-slot card library saved to NVS.
+Features
+- Sub-GHz capture and replay on 315 / 433 / 868 / 915 MHz, with PWM / raw decoding and a 32-channel RSSI spectrum sweep.
+- NFC-A tag reading, NDEF extraction, and Type 2 Tag (NTAG213/215/216, Ultralight) full-dump cloning into an 8-slot card library saved to NVS.
+- NFC polling with no timeout and no false "no card" errors: hold a tag near the reader, preview it, then press ENTER to keep it.
 - Card emulation: replay a cloned tag with its real UID, or use the built-in NDEF tag. Verified with a phone reading https://www.m5stack.com.
-- Polling runs with no timeout and no false "no card" errors: hold a tag near the reader and it appears; press ENTER to keep it, DEL to walk away.
-- MIFARE Classic is read but not clonable (no Crypto1), and the UI says so instead of failing quietly.
+- Climate (ENV III): temperature, humidity, pressure and altitude.
+- IR: learn a remote, decode NEC into address and command, resend on a 38 kHz carrier.
+- Laser ranging (VL53L1X) and a dashboard showing climate and distance together.
+- Diagnostics: Grove bus scan with unit identification, radio and NFC chip status, free heap and uptime.
+- Setup: brightness, volume, language, TX permit, auto screen-off, factory reset.
+- Bilingual UI (Simplified Chinese / English), toggled instantly with the G key from any screen; the choice persists across reboots (NVS).
+- Single Help key (H) available from any screen.
 
-CLIMATE (ENV III)
-SHT30 + QMP6988: temperature, humidity, pressure and altitude, refreshed once a second.
+Keys: G language toggle, H help, ENTER confirm / primary action, DEL back, ; , . / move selection, 1-9 menu shortcuts (1-4 switch band on the radio screen).
 
-IR
-Learn a remote with the IR Unit, decode NEC into address and command, send it back on a software 38 kHz carrier. Live edge counter and a progress bar while learning.
-
-LASER RANGING (TOF)
-VL53L1X range in large digits over a 0-4 m scale.
-
-DASHBOARD
-Climate and distance on one screen, with online indicators for each unit, so you can see both without switching.
-
-SETUP
-Brightness, volume, language, TX permit, auto screen-off (15/30/60/120 s) and factory reset. Brightness and volume are saved at most once every 1.5 s to spare flash wear. Any key wakes the screen and that keypress is swallowed, so it cannot trigger the screen underneath.
-
-DIAGNOSTICS
-Grove bus scan with unit identification, radio and NFC chip status, free heap and uptime. Hot-plug a Unit and watch its address appear.
-
-ABOUT
-Firmware version, flash layout and which optional units are present.
-
-UI
-- Bilingual (Simplified Chinese / English), toggled instantly with the G key from any screen; the choice persists across reboots (NVS).
-- Single Help key (H) available from any screen, and it returns you to the same screen.
-- Keys: G language toggle, H help, ENTER confirm / primary action, DEL back, ; , . / move selection, 1-9 menu shortcuts (1-4 switch band on the radio screen).
-- Technical values (UID, ATQA, dBm, chip names) use standard notation.
-
-HARDWARE
-Required: Cardputer ADV + Cap CC1101 & NFC (U219).
-Optional: ENV III, Laser ToF, IR Unit, Unit Hub.
+Hardware required: Cardputer ADV + Cap CC1101 & NFC (U219). Optional: ENV III, Laser ToF, IR Unit, Unit Hub. MIFARE Classic cloning is not supported (no Crypto1).
 
 For authorised testing and your own cards / remotes only. Replaying sub-GHz transmissions may be regulated in your region; fit an antenna and transmit only where permitted.
 ```
+
+约 2.1 k 字符，比线上那段只多 400，不会撞长度限制。
 
 ## 本次版本说明（Version notes，只贴这一段）
 
