@@ -75,27 +75,70 @@ def snap(ser, out_path, tries=3):
 
 
 def _snap_once(ser, out_path):
+    """抓一帧：分块传输 + 每块 CRC，坏块/缺块点名单发。
+
+    USB CDC 会静默丢字节，早先一次性喷 20KB base64 经常整帧报废，
+    表现为 b64decode 报长度不对 —— 那是传输问题，不是画面问题。
+    """
     ser.reset_input_buffer()
     ser.write(b"snap\n")
 
-    # 跳过无关日志，直到 SNAP 头
-    w = h = runs = 0
+    w = h = runs = chunks = 0
     deadline = time.time() + 12
     while time.time() < deadline:
         line = read_line(ser).decode("utf-8", "replace")
         if line.startswith("SNAP "):
             parts = line.split()
-            w, h, runs = int(parts[1]), int(parts[2]), int(parts[4])
+            w, h = int(parts[1]), int(parts[2])
+            runs = int(parts[4])
+            chunks = int(parts[6]) if len(parts) > 6 else 0
             break
     if not w:
         raise RuntimeError("no SNAP header")
 
-    b64 = read_line(ser, timeout=30).decode("ascii", "replace").strip()
-    raw = base64.b64decode(b64 + "=" * (-len(b64) % 4))
+    if chunks:
+        got = {}
+        need = set(range(chunks))
+        for _ in range(6):
+            while need:
+                line = read_line(ser, timeout=3).decode("utf-8", "replace")
+                if not line.startswith("C"):
+                    if not line:
+                        break
+                    continue
+                try:
+                    head, payload = line.split(":", 1)      # "C12 1a2b3c4d:AAAA..."
+                    tok = head.split()
+                    if len(tok) != 2 or not tok[0].startswith("C"):
+                        continue
+                    idx, crc = int(tok[0][1:]), tok[1]
+                except ValueError:
+                    continue
+                try:
+                    data = base64.b64decode(payload + "=" * (-len(payload) % 4))
+                except Exception:
+                    continue
+                if (zlib.crc32(data) & 0xFFFFFFFF) != int(crc, 16):
+                    continue
+                got[idx] = data
+                need.discard(idx)
+            if not need:
+                break
+            for i in sorted(need)[:8]:
+                ser.write(("chunk %d\n" % i).encode())
+        if need:
+            raise RuntimeError(f"missing chunks {sorted(need)[:5]}")
+        raw = b"".join(got[i] for i in range(chunks))
+    else:
+        # 老固件（CapLab 2.0.1 及更早、CapChat 早期）一次喷一整行 base64。
+        # 这条分支不能删：CapLab 的 uitest 还在用它，没有 chunks 字段。
+        b64 = read_line(ser, timeout=30).decode("ascii", "replace").strip()
+        raw = base64.b64decode(b64 + "=" * (-len(b64) % 4))
+
+    ser.timeout = 1          # read_line 把超时改成 30 了，不还回去后面每条命令都会卡 30 秒
     if len(raw) < runs * 3:
         raise RuntimeError(f"short payload {len(raw)} < {runs*3}")
 
-    # 展开 RLE -> 像素数组（bytes, 小端 uint16）
     pixels = bytearray()
     for i in range(runs):
         cnt = raw[i * 3]
@@ -103,7 +146,6 @@ def _snap_once(ser, out_path):
     if len(pixels) != w * h * 2:
         raise RuntimeError(f"bad pixel count {len(pixels)//2} != {w*h}")
 
-    # 画布是字节交换的 RGB565 -> 按大端解释才是正确颜色
     rgb = bytearray()
     for i in range(0, len(pixels), 2):
         v = struct.unpack(">H", pixels[i:i + 2])[0]

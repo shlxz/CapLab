@@ -19,3 +19,6 @@ shot2/
 shot3/
 shot4/
 shot5/
+
+# Build artifacts
+*.exe
