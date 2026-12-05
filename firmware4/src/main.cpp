@@ -1,0 +1,1433 @@
+/* CapTalk —— Cardputer ADV 掌上聊天盒
+ *
+ * M0 音频链路 ✅   M1 ESP-NOW + 分片/ACK/重传 ✅   M2 聊天界面
+ *
+ * 键盘：
+ *   直接打字 → 输入框；ENTER 发送；DEL 退格
+ *   fn+1..8  快捷短语        fn+空格  切中英输入
+ *   中文模式下 1-4 选候选    TAB 翻候选页
+ *
+ * 串口（115200，USB CDC）：
+ *   en [group] / off / send <text> / big N / self / mbox / peer / chan N / stat
+ *   rec [s] / play / loop [s] / beep / gain N / last / mic / vol N
+ */
+#include <M5Cardputer.h>
+#include <Preferences.h>
+#include <cmath>
+#include <cstdarg>
+#include <cstring>
+
+#include "cfg.h"
+#include "ui.h"
+#include "proto.h"
+#include "codec.h"
+#include "link/frag.h"
+#include "link/espnow_tp.h"
+#include "ime/ime.h"
+
+// ================================================================ 全局
+static constexpr int      kRate   = 8000;
+static constexpr uint32_t kMaxSec = 20;
+
+static int16_t* s_buf = nullptr;
+static size_t   s_cap = 0;
+static size_t   s_len = 0;
+
+static bool s_micOk = false;
+static bool s_micDirty = false;
+static int  s_vol = 220;
+
+static frag::Link  g_link;
+static uint16_t    s_selfId = 0;
+static uint16_t    s_group  = 427;
+static uint8_t     s_chan   = 1;
+static bool        s_selfLoop = false;
+
+/* ── 语音条 ──────────────────────────────────────────────
+ * 3 秒上限，不是随口定的：这块板子没有 PSRAM，可用内部 RAM 只有 320KB，
+ * 减去离屏画布 65KB、WiFi 栈、收拼接缓冲，留给"一条语音"的只有 ~100KB。
+ * 3 秒 μ-law 是 24KB（PCM 48KB，压缩后原地写回同一个缓冲 → 零额外内存）。
+ * 5 秒就要 80KB，会挤爆。3 秒 ≈ 一句话，微信语音平均也就 3–5 秒。 */
+static constexpr uint32_t kVoiceSec  = 3;      // 缓冲上限对应的档位上限，别再往上加
+static constexpr size_t   kUlawMax   = kVoiceSec * 8000;
+/* 实际录音长度做成可调（设置页）：安静屋子 1 秒够，嘈杂环境要 2~3 秒。
+ * 上限锁死在 kVoiceSec，因为 s_buf 是按 4 秒分配的，超了就踩内存。 */
+static uint32_t s_voiceSec = 3;
+static uint8_t* s_lastVoice = nullptr;      // 最后一条收到的语音（μ-law）
+static size_t   s_lastVoiceLen = 0;
+static uint16_t s_lastVoiceDur = 0;
+
+/* 在线判定：收到别人的 BEACON 才算"对面有人在"。
+ * 15 秒没收到就当离线——BEACON 每 5 秒一次，三次没到基本就是走开了。
+ * 没有这个的话，发消息要傻等 3~5 轮重传（约 1.5 秒）才肯报失败。 */
+static uint32_t s_peerAt = 0;
+static uint16_t s_peerId = 0;
+static Preferences s_prefs;
+static uint32_t    s_lastBeacon = 0;
+static bool        s_dirty = true;
+
+// ── 页面与设置页状态（真机上唯一改得了组号/信道的地方）──
+static int  s_page    = 0;     // 0 = 聊天，1 = 设置
+static int  s_setSel  = 0;
+static int  s_setEdit = 0;     // 0=浏览 1=组号数字 2=昵称文本
+static char s_setBuf[16] = {0};
+static constexpr int kSetItems = 6;
+
+/* 昵称：BEACON 里广播，对端收到就显示这个名字而不是 447F。
+ * 同组多人时没它就分不清谁在说话。只收 ASCII（设置页不做中文输入，
+ * 走输入法在设置页里太绕）。 */
+static char s_nick[14]     = "";
+static char s_peerNick[14] = "";
+
+static void drawAll();
+static void toast(const char* s, uint16_t col = cfg::ACCENT);
+
+// ================================================================ 消息模型
+static constexpr int kMsgSlots = 10;
+static constexpr int kOutSlots = 8;
+
+enum OutState : uint8_t { OS_PENDING, OS_SENDING, OS_DONE, OS_FAIL };
+
+struct Msg {
+  bool     used = false;
+  bool     mine = false;
+  uint16_t src = 0;
+  uint8_t  kind = proto::K_TEXT;
+  uint32_t msgId = 0;
+  uint32_t at = 0;
+  int8_t   out = -1;          // 发件箱下标，-1 = 收到的
+  char     text[160] = {0};
+};
+
+struct Out {
+  bool     used = false;
+  uint8_t  state = OS_PENDING;
+  uint8_t  kind = proto::K_TEXT;
+  uint16_t len = 0;
+  uint32_t msgId = 0;
+  uint32_t nextTry = 0;
+  char     text[160] = {0};
+};
+
+static Msg s_msgs[kMsgSlots];
+static int s_msgPos = 0;
+static int s_scroll = 0;     // 往回翻了几条（0 = 最新）；msgNew 里要清零
+static Out s_out[kOutSlots];
+static int s_curOut = -1;
+static uint32_t s_prevOk = 0, s_prevFail = 0;
+static bool     s_msgsDirty = false;     // 有未落盘的消息变更
+static uint32_t s_lastMsgAt  = 0;        // 最后一次变更的时刻（落盘节流用）
+
+static Msg* msgNew(bool mine, uint16_t src, uint8_t kind, uint32_t msgId,
+                   const char* text, size_t n, int8_t outIdx) {
+  Msg& m = s_msgs[s_msgPos];
+  m = Msg{};
+  m.used = true;
+  m.mine = mine;
+  m.src = src;
+  m.kind = kind;
+  m.msgId = msgId;
+  m.at = millis();
+  m.out = outIdx;
+  s_scroll = 0;                  // 来了新消息就回到最新
+  size_t c = n < sizeof(m.text) - 1 ? n : sizeof(m.text) - 1;
+  memcpy(m.text, text, c);
+  m.text[c] = 0;
+  s_msgPos = (s_msgPos + 1) % kMsgSlots;
+  s_msgsDirty = true;
+  s_lastMsgAt = millis();
+  s_dirty = true;
+  return &m;
+}
+
+static const Msg* msgAt(int back) {
+  int idx = (s_msgPos - 1 - back + kMsgSlots * 2) % kMsgSlots;
+  return s_msgs[idx].used ? &s_msgs[idx] : nullptr;
+}
+
+// ---- 消息持久化 ----
+/* 聊天记录存 NVS（Preferences blob）。不存 SD 是因为用户不一定插卡，
+ * 而 NVS 本来就在用（组号/信道/seq）。
+ *
+ * 为什么不是每条都写：NVS 擦写寿命约 10 万次，连续聊天每条落盘，
+ * 几天就磨光。折中 —— 消息变更后**静默 10 秒**才写，一次对话只落一次盘。 */
+static constexpr int kDiskMsgSize = 152;
+struct DiskMsg {
+  uint8_t mine;
+  uint8_t kind;
+  char    text[kDiskMsgSize - 2];      // 150 字节，够屏幕排 12 行
+};
+
+static void msgsSave() {
+  DiskMsg d[kMsgSlots];
+  int n = 0;
+  // 从最老往最新排（msgAt(back) 的 back 越大越老）
+  for (int back = kMsgSlots - 1; back >= 0 && n < kMsgSlots; --back) {
+    const Msg* m = msgAt(back);
+    if (!m) continue;
+    d[n] = DiskMsg{};
+    d[n].mine = m->mine ? 1 : 0;
+    d[n].kind = m->kind;
+    strncpy(d[n].text, m->text, sizeof(d[n].text) - 1);
+    ++n;
+  }
+  bool ok;
+  if (n) ok = s_prefs.putBytes("msgs", d, (size_t)n * sizeof(DiskMsg)) > 0;
+  else   ok = s_prefs.remove("msgs");
+  s_msgsDirty = false;
+  Serial.printf("msgs 存 %d 条 %s\n", n, ok ? "ok" : "fail");
+}
+
+static void msgsLoad() {
+  DiskMsg d[kMsgSlots];
+  size_t got = s_prefs.getBytes("msgs", d, sizeof d);
+  const int n = (int)(got / sizeof(DiskMsg));
+  if (n <= 0) return;
+  for (int i = 0; i < n && i < kMsgSlots; i++) {
+    if (!d[i].text[0]) continue;
+    d[i].text[sizeof(d[i].text) - 1] = 0;      // 存坏了也要能安全显示
+    msgNew(d[i].mine != 0, s_selfId, d[i].kind, 0, d[i].text,
+           strlen(d[i].text), -1);
+  }
+  s_msgsDirty = false;                          // 刚读出来的不用再写回去
+  s_dirty = true;
+  Serial.printf("msgs 载入 %d 条\n", n);
+}
+
+// ================================================================ 协议
+static bool linkTx(const uint8_t* d, size_t n, bool bcast, void*) {
+  (void)bcast;
+  bool ok = enow::sendBcast(d, n);
+  if (s_selfLoop) enow::inject(d, n);
+  return ok;
+}
+
+static void onMessage(uint32_t msgId, uint16_t src, uint8_t kind,
+                      const uint8_t* data, size_t n, void*) {
+  char brief[40];
+  if (kind == proto::K_VOICE && n >= codec::HDR) {
+    const uint16_t dur = (uint16_t)(data[0] | (data[1] << 8));
+    const uint8_t  cd  = data[2];
+    if (cd == codec::CODEC_ULAW && s_lastVoice) {
+      size_t ulen = n - codec::HDR;
+      if (ulen > kUlawMax) ulen = kUlawMax;
+      memcpy(s_lastVoice, data + codec::HDR, ulen);
+      s_lastVoiceLen = ulen;
+      s_lastVoiceDur = dur;
+    }
+    snprintf(brief, sizeof brief, "语音 %u.%u秒", dur / 1000, (dur % 1000) / 100);
+    if (s_lastVoiceLen) toast("收到语音 · ENTER 播放", cfg::BLUE);
+  } else {
+    size_t c = n < sizeof(brief) - 1 ? n : sizeof(brief) - 1;
+    memcpy(brief, data, c);
+    brief[c] = 0;
+  }
+  msgNew(false, src, kind, msgId, brief, strlen(brief), -1);
+}
+
+static void onEspFrame(const uint8_t* d, size_t n) {
+  proto::Frame f;
+  bool ok = proto::parse(d, n, f);
+  if (ok && f.group == s_group) {
+    if (f.type == proto::T_BEACON) {
+      // 自环时自己发的 BEACON 也会回来，别把自己当对端
+      if (f.src != s_selfId) {
+        s_peerAt = millis();
+        if (s_peerId != f.src) { s_peerId = f.src; s_dirty = true; }
+        if (f.name && f.nameLen) {
+          char tmp[sizeof s_peerNick] = {0};
+          size_t c = f.nameLen < sizeof tmp - 1 ? f.nameLen : sizeof tmp - 1;
+          memcpy(tmp, f.name, c);
+          if (strcmp(tmp, s_peerNick)) {
+            strncpy(s_peerNick, tmp, sizeof s_peerNick - 1);
+            s_dirty = true;
+          }
+        }
+      }
+      return;
+    }
+    if (f.type == proto::T_BYE) return;
+  }
+  g_link.onFrame(d, n, millis());
+}
+
+static void sendBeacon() {
+  uint8_t buf[48];
+  // 没设昵称就不带 name 字段（nameLen=0），对端退回显示 447F
+  const char* nm = s_nick;
+  size_t n = proto::packBeacon(buf, sizeof buf, s_selfId, s_group,
+                               1, 0x07, (uint8_t)kVoiceSec, 0x01, 3072,
+                               nm, (uint8_t)strlen(nm),
+                               proto::TTL_DEFAULT, true);
+  if (n) enow::sendBcast(buf, n);
+}
+
+static bool protoStart(uint16_t group, uint8_t chan) {
+  if (!enow::begin(chan)) { toast("ESP-NOW 启动失败", cfg::DANGER); return false; }
+  s_selfId = enow::selfId();
+  s_group = group;
+  s_chan = chan;
+
+  s_prefs.begin("captalk", false);
+  uint32_t seq = s_prefs.getUInt("seq", 0);
+  if (!seq) seq = 1;
+  // 组号/信道记下来：下次开机直接按这套上线，用户不用每次重新配
+  s_prefs.putUInt("group", group);
+  s_prefs.putUInt("chan", chan);
+
+  /* 收拼接缓冲要给整条语音条留位：3 秒 μ-law = 24000B + 4 字节头。
+   * 发送不再拷贝（frag 引用调用方的缓冲），省掉一整个 24KB。 */
+  if (!g_link.init(linkTx, onMessage, nullptr, s_selfId, group,
+                   /*rxCap=*/24064, /*maxMsg=*/24064)) {
+    toast("内存不足", cfg::DANGER);
+    return false;
+  }
+  g_link.setSeq(seq);
+  g_link.setTxBcast(true);
+  enow::setRecv(onEspFrame);
+  sendBeacon();
+  s_lastBeacon = millis();
+  s_dirty = true;
+  char b[40];
+  snprintf(b, sizeof b, "已上线 %04X", s_selfId);
+  toast(b, cfg::OK);
+  Serial.printf("en ok id=%04X g%u ch%u\n", s_selfId, (unsigned)group, (unsigned)chan);
+  return true;
+}
+
+static void protoStop() {
+  enow::end();
+  s_peerAt = 0;      // 下线了就不该再显示对端在线
+  s_peerId = 0;
+  s_dirty = true;
+  toast("离线", cfg::WARN);
+  Serial.println("off");
+}
+
+// ---- 发件箱 ----
+static int outNew(uint8_t kind, const char* t, size_t n) {
+  for (int i = 0; i < kOutSlots; i++) {
+    if (s_out[i].used) continue;
+    Out& o = s_out[i];
+    o = Out{};
+    o.used = true;
+    o.state = OS_PENDING;
+    o.kind = kind;
+    size_t c = n < sizeof(o.text) - 1 ? n : sizeof(o.text) - 1;
+    memcpy(o.text, t, c);
+    o.text[c] = 0;
+    o.len = (uint16_t)c;
+    return i;
+  }
+  return -1;
+}
+
+/* 发件箱泵：一次只发一条（分片层只有一条 tx），失败的 5 秒后重试。
+ * 对方关机时消息不会凭空消失，只是标成"!"（对方离线），
+ * 等它再出现（BEACON 回来）自然就发出去了。 */
+static void pumpOut(uint32_t now) {
+  auto st = g_link.stats();
+  if (s_curOut >= 0) {
+    if (st.txMsgs > s_prevOk) {
+      s_out[s_curOut].state = OS_DONE;
+      s_curOut = -1;
+      s_dirty = true;
+    } else if (st.txFails > s_prevFail) {
+      s_out[s_curOut].state = OS_FAIL;
+      s_out[s_curOut].nextTry = now + 5000;
+      s_curOut = -1;
+      s_dirty = true;
+    }
+  }
+  s_prevOk = st.txMsgs;
+  s_prevFail = st.txFails;
+
+  if (s_curOut >= 0 || g_link.busy()) return;
+
+  for (int i = 0; i < kOutSlots; i++) {
+    Out& o = s_out[i];
+    if (!o.used) continue;
+    bool due = (o.state == OS_PENDING) ||
+               (o.state == OS_FAIL && (int32_t)(now - o.nextTry) >= 0);
+    if (!due) continue;
+    int seq = g_link.send(o.kind, (const uint8_t*)o.text, o.len, now);
+    if (seq < 0) continue;
+    o.msgId = proto::makeMsgId(s_selfId, (uint16_t)seq);
+    o.state = OS_SENDING;
+    s_curOut = i;
+    s_prefs.putUInt("seq", g_link.nextSeq());
+    s_dirty = true;
+    break;
+  }
+}
+
+/* 返回 true = 真的进了发件箱。
+ * 调用方必须检查：发不出去就不能清输入框，否则用户打的字凭空消失
+ * （原来 sendInput 无条件 inClear()，没上线时按 ENTER 就是"字没了 + 闪个 toast"）。 */
+static bool queueText(uint8_t kind, const char* t, size_t n) {
+  if (!enow::up()) { toast("离线 · fn+0 上线", cfg::WARN); return false; }
+  if (!s_peerAt || (uint32_t)(millis() - s_peerAt) >= 15000) {
+    // 不拦，只是提醒：第一次找对方本来就收不到 BEACON
+    toast("没看到对端，先发出去试试", cfg::WARN);
+  }
+  int i = outNew(kind, t, n);
+  if (i < 0) { toast("发件箱满", cfg::DANGER); return false; }
+  msgNew(true, s_selfId, kind, 0, t, n, (int8_t)i);
+  return true;
+}
+
+// ================================================================ 输入
+static char     s_input[128];
+static int      s_ilen = 0;
+
+static void inAppend(const char* s) {
+  size_t n = strlen(s);
+  if (s_ilen + (int)n >= (int)sizeof(s_input) - 1) return;
+  memcpy(s_input + s_ilen, s, n);
+  s_ilen += (int)n;
+  s_input[s_ilen] = 0;
+  s_dirty = true;
+}
+
+static void inBackspace() {
+  if (s_ilen <= 0) return;
+  int i = s_ilen - 1;
+  while (i > 0 && ((unsigned char)s_input[i] & 0xC0) == 0x80) i--;   // 退一个完整汉字
+  s_ilen = i;
+  s_input[s_ilen] = 0;
+  s_dirty = true;
+}
+
+/* 清输入框必须连拼音缓冲一起清：
+ * 界面把「已上屏文字 + 拼音」拼在输入框里显示，只清前者会让
+ * 那串拼音字母继续留在屏幕上，看起来像输入框没清干净。 */
+static void inClear() { s_ilen = 0; s_input[0] = 0; ime::reset(); s_dirty = true; }
+
+static void sendInput() {
+  if (s_ilen == 0) return;
+  // 入队成功才清空（见 queueText 注释）
+  if (queueText(proto::K_TEXT, s_input, s_ilen)) inClear();
+}
+
+// 快捷短语：fn+1..8，免打字
+static const char* kQuick[8] = {
+    "在吗", "马上到", "听不清", "等一下",
+    "收到", "在哪", "回去了", "好",
+};
+
+static void quickSend(int i) {
+  if (i < 0 || i >= 8) return;
+  queueText(proto::K_QUICK, kQuick[i], strlen(kQuick[i]));
+  char b[32];
+  snprintf(b, sizeof b, "已发：%s", kQuick[i]);
+  toast(b, cfg::ACCENT);
+}
+
+// ================================================================ 绘制
+static char     s_toast[64];
+static uint16_t s_toastCol = cfg::ACCENT;
+static uint32_t s_toastUntil = 0;
+
+static void toast(const char* s, uint16_t col) {
+  snprintf(s_toast, sizeof s_toast, "%s", s);
+  s_toastCol = col;
+  s_toastUntil = millis() + 1600;
+  s_dirty = true;
+}
+
+static const char* stateIcon(uint8_t st) {
+  switch (st) {
+    case OS_PENDING: return ".";
+    case OS_SENDING: return "o";
+    case OS_DONE:    return "v";
+    case OS_FAIL:    return "!";
+  }
+  return "";
+}
+
+// ================================================================ 设置页
+static const char* kSetTitle[kSetItems] = {
+    "组号", "信道", "昵称", "语音时长", "音量", "清空历史",
+};
+
+static bool s_dtest = false;   // 排版自检画面常驻（串口 dtest 置位，dtest 0 复位）
+
+/* 排版自检：把项目里所有「中英混排」形态一次画出来。
+ * efontCN_12 的 ASCII 与 CJK advance 不一致，混合串会互相压字——
+ * 这类问题看代码看不出来，只能抓图。 */
+static void drawDtest() {
+  ui::clear(cfg::BG);
+  /* 排版自检：混排宽度对照。
+   * 已知结论：数字紧跟汉字只隔 1px（"3秒" 实测），所以界面文案里
+   * 数值一律用 ASCII 单位。这里留着是为了以后加中英混排文案时能复验。 */
+  int y = 4;
+  ui::cn(4, y, cfg::TEXT, "3秒");        y += 16;   // 紧邻（挤）
+  ui::cn(4, y, cfg::TEXT, "3 秒");       y += 16;   // 加空格（可行）
+  ui::cn(4, y, cfg::TEXT, "3s");         y += 16;   // ASCII 单位（推荐）
+  ui::cn(4, y, cfg::TEXT, "abc中国");    y += 16;
+  ui::cn(4, y, cfg::TEXT, "收到语音 · ENTER 播放");
+  ui::commit();
+}
+
+static void drawSet() {
+  ui::clear(cfg::BG);
+  ui::statusBar("设置", cfg::FW_VERSION, enow::up() ? 2 : 0, 0, ui::battery());
+
+  for (int i = 0; i < kSetItems; i++) {
+    const int  y   = cfg::BODY_Y + i * 15;
+    const bool sel = (i == s_setSel);
+
+    if (sel) ui::panel(2, y, cfg::W - 4, 14, cfg::SURFACE2, cfg::ACCENT, 3);
+    ui::cn(7, y + 1, sel ? cfg::TEXT : cfg::MUTED, kSetTitle[i]);
+
+    char val[24];
+    switch (i) {
+      case 0:                                  // 组号
+        if (s_setEdit == 1) snprintf(val, sizeof val, "%s_", s_setBuf);
+        else                snprintf(val, sizeof val, "%u", (unsigned)s_group);
+        break;
+      case 1: snprintf(val, sizeof val, "ch%u", (unsigned)s_chan); break;
+      case 2:                                  // 昵称
+        if (s_setEdit == 2)  snprintf(val, sizeof val, "%s_", s_setBuf);
+        else if (s_nick[0])  snprintf(val, sizeof val, "%s", s_nick);
+        else                 snprintf(val, sizeof val, "(未设)");
+        break;
+      /* 单位用 ASCII：12px 点阵里「数字紧跟汉字」两者间距只剩 1px，
+       * 抓图看就是糊成一团（efontCN_12 的数字 6px、汉字 12px，
+       * "3秒" 的墨迹实测只隔 1px）。纯 ASCII 的 3s 间距均匀。 */
+      case 3: snprintf(val, sizeof val, "%us", (unsigned)s_voiceSec); break;
+      case 4: snprintf(val, sizeof val, "%u", (unsigned)s_vol); break;
+      default: snprintf(val, sizeof val, ">"); break;   // 清空历史
+    }
+    const bool editing = (i == 0 && s_setEdit == 1) || (i == 2 && s_setEdit == 2);
+    const uint16_t vc = editing ? cfg::WARN : (sel ? cfg::TEXT : cfg::DIM);
+    ui::cn(cfg::W - 10 - ui::cnWidth(val), y + 1, vc, val);
+  }
+
+  // 底部操作提示：不写清楚，用户不知道这页怎么退出
+  const int hy = cfg::FOOT_Y + 4;
+  ui::fill(0, cfg::FOOT_Y, cfg::W, cfg::FOOT_H, cfg::SURFACE);
+  const char* hint = s_setEdit == 1 ? "数字键输入 · ENTER 确认"
+                   : s_setEdit == 2 ? "字母数字 · ENTER 确认"
+                   : "fn+u/d 选择 · ENTER 改 · DEL 返回";
+  ui::cnFit(6, hy, cfg::W - 12, cfg::DIM, hint);
+}
+
+// ================================================================ 聊天页
+static void drawChat() {
+  ui::clear(cfg::BG);
+
+  // ---- 状态条 ----
+  /* 状态全靠左边那个点：绿=在线 / 黄=正在发 / 红=离线。
+   * 不写字，就不会被电量挤到裁切（曾经 "在线" 被切成 "在"）。 */
+  char left[24];
+  int  dot;
+  if (enow::up()) {
+    snprintf(left, sizeof left, "%04X g%u", s_selfId, (unsigned)s_group);
+    dot = g_link.busy() ? 1 : 2;
+  } else {
+    snprintf(left, sizeof left, "离线 · fn+0");
+    dot = 0;
+  }
+  char mid[16] = "";
+  if (enow::up()) {
+    const bool peerOn = (uint32_t)(millis() - s_peerAt) < 15000 && s_peerAt;
+    ui::statusBar(left, peerOn ? "+1" : "", dot, 0, ui::battery());
+  } else {
+    ui::statusBar(left, mid, dot, 0, ui::battery());
+  }
+
+  // ---- 消息气泡（从底部往上） ----
+  /* 组拼音时候选条浮在 FOOT_Y-20 起（93..112），气泡必须整体让位，
+   * 否则最后一条气泡的下半截会被候选条盖掉——看起来像气泡被切断。 */
+  int y = ime::hasBuf() ? cfg::FOOT_Y - 22 : cfg::FOOT_Y - 2;
+  for (int k = 0; k < kMsgSlots; k++) {
+    const Msg* m = msgAt(k + s_scroll);
+    if (!m) break;
+
+    char head[12] = {0};
+    if (!m->mine) {
+      if (s_peerNick[0]) snprintf(head, sizeof head, "%s", s_peerNick);
+      else               snprintf(head, sizeof head, "%04X", m->src);
+    }
+    const int hw = head[0] ? ui::smallWidth(head) + 5 : 0;
+
+    const int maxW = 172;
+    int natW = hw + ui::cnWidth(m->text) + 12;
+    if (natW > maxW) natW = maxW;
+    if (natW < 44) natW = 44;
+
+    int lines = ui::linesOf(m->text, natW - 12 - hw);
+    if (lines < 1) lines = 1;
+    int h = lines * cfg::LINE_H + 6;
+
+    y -= h;
+    if (y < cfg::BODY_Y) break;
+
+    const int bx = m->mine ? (cfg::W - 4 - natW) : 4;
+    ui::panel(bx, y, natW, h,
+              m->mine ? cfg::ACCENT : cfg::SURFACE2,
+              m->mine ? cfg::ACCENT : cfg::LINE, 3);
+
+    int tx = bx + 6;
+    if (hw) {
+      ui::small(tx, y + 3, m->mine ? cfg::INK : cfg::MUTED, head);
+      tx += hw;
+    }
+    ui::textBlock(tx, y + 2, natW - 12 - hw, lines,
+                  m->mine ? cfg::INK : cfg::TEXT, m->text);
+
+    /* 发送状态画在气泡**左侧外面**（微信就是这样）。
+     * 画在气泡内右下角会压在文字上——中文一行排满时尤其明显。
+     * 已送达不画，界面才干净。 */
+    if (m->mine && m->out >= 0 && s_out[m->out].used) {
+      const uint8_t stt = s_out[m->out].state;
+      if (stt == OS_FAIL)         ui::small(bx - 11, y + h - 12, cfg::DANGER, "!");
+      else if (stt == OS_SENDING) ui::small(bx - 11, y + h - 12, cfg::MUTED, "o");
+      else if (stt == OS_PENDING) ui::small(bx - 11, y + h - 12, cfg::DIM, ".");
+    }
+    y -= 4;
+  }
+
+  // ---- 候选条（浮在消息区底部） ----
+  if (ime::hasBuf()) ime::drawBar(cfg::FOOT_Y - 20);
+
+  // ---- 输入框 ----
+  /* 组拼音时必须让用户看见自己按下的字母。
+   * 之前候选条只显示候选词，拼音全在 ime 内部缓冲里，屏幕上完全看不见——
+   * 用户按了 zhongg 却没有任何回显，跟「按键没反应」是同一种体验。
+   * 拼成「已上屏文字 + 拼音」：inputBox 是从右往左截断的，
+   * 所以长了先牺牲左边，拼音那几个字母永远可见。 */
+  const bool cursorOn = ((millis() / 500) & 1) != 0;
+  char disp[160];
+  const char* shown = s_input;
+  if (ime::hasBuf()) {
+    const char* py = ime::buf();
+    const size_t a = (size_t)s_ilen, b = strlen(py);
+    if (a + b + 1 < sizeof disp) {
+      memcpy(disp, s_input, a);
+      memcpy(disp + a, py, b + 1);
+      shown = disp;
+    }
+  }
+  ui::inputBox(2, cfg::FOOT_Y + 1, cfg::W - 4, cfg::FOOT_H - 3,
+               shown, true, false, cursorOn);
+
+  // ---- toast ----
+  /* 画在消息区**顶部**，不是底部。
+   * 原来贴底（FOOT_Y-16）正好压住最新那条气泡，用户刚按完 ENTER 想看一眼
+   * 发出去没有，结果被自己的提示条盖了 1.6 秒。顶部盖的是最老的消息，
+   * 那时候用户的注意力本来就不在那儿。 */
+  if (millis() < s_toastUntil && s_toast[0]) {
+    ui::canvas.fillRect(0, cfg::BODY_Y, cfg::W, 19, cfg::SURFACE);
+    ui::cnFit(6, cfg::BODY_Y + 3, cfg::W - 12, s_toastCol, s_toast);
+  }
+
+  ui::commit();
+  s_dirty = false;
+}
+
+/* 页面分发：设置页自己 commit，聊天页由 drawChat 内部 commit。 */
+static void drawAll() {
+  if (s_dtest) return;             // 排版自检画面，别被自动重绘盖掉
+  if (s_page == 1) {
+    drawSet();
+    ui::commit();
+    s_dirty = false;
+    return;
+  }
+  drawChat();
+}
+
+// ================================================================ 音频（M0 保留）
+static void micReset() {
+  M5.Speaker.stop();
+  M5.Mic.end();
+  s_micOk = M5.Mic.begin();
+  if (s_micOk) delay(1200);
+  s_micDirty = false;
+  Serial.println("mic 重配 ok");
+}
+
+/* 录 n 个样本到指定缓冲。
+ * 必须整段一次 record()：分块流水在块边界会断流（M0 实测只有 1/12 时段有数据）。 */
+static bool recPcm(int16_t* dst, size_t n) {
+  if (!dst || !n) return false;
+  if (s_micDirty) micReset();
+  if (!s_micOk) { Serial.println("mic 未就绪"); return false; }
+  // 播放没结束就录音会互相踩：喇叭一响麦克风就全 0（M0 实测）
+  while (M5.Speaker.isPlaying()) delay(10);
+
+  n &= ~(size_t)1;
+  memset(dst, 0, n * sizeof(int16_t));
+  if (!M5.Mic.record(dst, n, kRate, false)) {
+    Serial.printf("record 失败 %u\n", (unsigned)n);
+    return false;
+  }
+  uint32_t t0 = millis();
+  uint32_t lastUi = 0;
+  while (M5.Mic.isRecording()) {
+    uint32_t el = millis() - t0;
+    // 录音状态只能靠屏幕表达（不能用提示音：那一声会把麦克风挤掉，M0 实测）
+    if (el - lastUi > 150) {
+      lastUi = el;
+      char b[40];
+      snprintf(b, sizeof b, "● REC %.1fs / %.1fs", el / 1000.0,
+               (double)n / (double)kRate);
+      ui::canvas.fillRect(0, cfg::FOOT_Y - 16, cfg::W, 15, cfg::DANGER);
+      ui::cn(6, cfg::FOOT_Y - 15, cfg::TEXT, b);
+      ui::commit();
+    }
+    if ((int32_t)(millis() - t0) > (int32_t)(n * 1000 / kRate + 3000)) {
+      Serial.println("录音超时");
+      M5.Mic.end();
+      s_micOk = M5.Mic.begin();
+      delay(1200);
+      return false;
+    }
+    delay(2);
+  }
+  Serial.printf("录 %u 样本\n", (unsigned)n);
+  return true;
+}
+
+static bool recSeconds(uint32_t sec) {
+  if (sec == 0) sec = 1;
+  if (sec > kMaxSec) sec = kMaxSec;
+  size_t want = (size_t)kRate * sec;
+  if (want > s_cap) want = s_cap;
+  if (!recPcm(s_buf, want)) return false;
+  s_len = want & ~(size_t)1;
+  return true;
+}
+
+/* ── 语音条：录 → 原地压 μ-law → 发 ────────────────────────
+ * 缓冲布局（全在一个 s_buf 里，零额外内存）：
+ *   byte 0..3   [durMs:2][codec:1][rsv:1]      ← 消息体头
+ *   byte 4..    μ-law 数据（3 秒 = 24000B）
+ * PCM 从 int16 索引 2 开始（byte 4），压缩时 dst(1B) 永远落后于 src(2B)，原地安全。 */
+static void recordVoice(uint32_t sec = 0) {
+  if (!enow::up()) { toast("离线 · fn+0 上线", cfg::WARN); return; }
+  if (g_link.busy() || s_curOut >= 0) { toast("正在发送，稍等", cfg::WARN); return; }
+  if (!s_buf) return;
+
+  if (!sec) sec = s_voiceSec;                // 0 = 用设置页里的档位
+  if (sec < 1) sec = 1;
+  if (sec > kVoiceSec) sec = kVoiceSec;
+  size_t samples = (size_t)codec::RATE * sec;
+  if (samples * 2 > s_cap * 2) samples = s_cap;
+  int16_t* pcm = s_buf + 2;                 // byte offset 4
+  if (!recPcm(pcm, samples)) { toast("录音失败", cfg::DANGER); return; }
+
+  uint8_t* body = (uint8_t*)s_buf;
+  codec::encode(pcm, samples, body + codec::HDR);   // 原地压
+
+  const uint16_t durMs = (uint16_t)(samples * 1000 / codec::RATE);
+  body[0] = (uint8_t)(durMs & 0xFF);
+  body[1] = (uint8_t)(durMs >> 8);
+  body[2] = codec::CODEC_ULAW;
+  body[3] = 0;
+
+  size_t total = codec::HDR + samples;
+  int seq = g_link.send(proto::K_VOICE, body, total, millis());
+  if (seq < 0) { toast("发送失败", cfg::DANGER); return; }
+  s_prefs.putUInt("seq", g_link.nextSeq());
+
+  char b[32];
+  snprintf(b, sizeof b, "语音 %u.%u秒", durMs / 1000, (durMs % 1000) / 100);
+  msgNew(true, s_selfId, proto::K_VOICE, 0, b, strlen(b), -1);
+  toast("语音已发", cfg::OK);
+  Serial.printf("voice %u 字节 %u 片\n", (unsigned)total,
+                (unsigned)((total + proto::MAX_BODY - 1) / proto::MAX_BODY));
+}
+
+static void playLastVoice() {
+  if (!s_lastVoice || !s_lastVoiceLen) { toast("还没有收到语音", cfg::WARN); return; }
+  if (g_link.busy()) { toast("正在发送，稍等", cfg::WARN); return; }
+  // 解码到 s_buf（最多 48KB，s_buf 有 80KB）
+  size_t n = s_lastVoiceLen;
+  if (n * sizeof(int16_t) > s_cap * sizeof(int16_t)) n = s_cap;
+  codec::decode(s_lastVoice, n, s_buf);
+  s_len = n;
+
+  // 语音同样要压：不压的话比提示音小 17dB（见 loudnessBoost 注释）
+  const float ceil = 30000.0f;
+  int peak = 0;
+  for (size_t i = 0; i < n; i++) if (abs(s_buf[i]) > peak) peak = abs(s_buf[i]);
+  if (peak > 200) {
+    float g = 24000.0f / (float)peak;
+    if (g > 6.0f) g = 6.0f;
+    float k = g * 3.0f;
+    for (size_t i = 0; i < n; i++)
+      s_buf[i] = (int16_t)(tanhf((float)s_buf[i] * k / ceil) * ceil);
+  }
+
+  M5.Speaker.setVolume((uint8_t)s_vol);
+  M5.Speaker.playRaw(s_buf, n, codec::RATE, false, 1, -1, true);
+  s_micDirty = true;
+  char b[32];
+  snprintf(b, sizeof b, "播放语音 %u.%us", s_lastVoiceDur / 1000,
+           (s_lastVoiceDur % 1000) / 100);
+  toast(b, cfg::ACCENT);
+  Serial.printf("vplay %u 样本\n", (unsigned)n);
+}
+
+static void analyze(const char* tag) {
+  if (!s_len) return;
+  int64_t sq = 0;
+  int peak = 0;
+  for (size_t i = 0; i < s_len; i++) {
+    int v = s_buf[i];
+    sq += (int64_t)v * v;
+    if (abs(v) > peak) peak = abs(v);
+  }
+  Serial.printf("%s rms=%.0f 峰=%d\n", tag, sqrt((double)sq / (double)s_len), peak);
+}
+
+/* 归一化 + 推动 + tanh 软限幅：语音峰均比约 0.1，纯音 0.71，
+ * 同样峰值下平均能量差 17dB，所以只归一化永远"比提示音小声"。参数已人耳验收。 */
+static void loudnessBoost(float drive = 3.0f) {
+  if (!s_len) return;
+  const float ceil = 30000.0f;
+  int peak = 0;
+  for (size_t i = 0; i < s_len; i++)
+    if (abs(s_buf[i]) > peak) peak = abs(s_buf[i]);
+  if (peak < 200) return;
+  float g = 24000.0f / (float)peak;
+  if (g > 6.0f) g = 6.0f;
+  float k = g * drive;
+  for (size_t i = 0; i < s_len; i++)
+    s_buf[i] = (int16_t)(tanhf((float)s_buf[i] * k / ceil) * ceil);
+  Serial.printf("boost %.1fx\n", k);
+}
+
+static void playLast() {
+  if (!s_len) return;
+  M5.Speaker.setVolume((uint8_t)s_vol);
+  M5.Speaker.playRaw(s_buf, s_len, kRate, false, 1, -1, true);
+  s_micDirty = true;
+  Serial.println("播放");
+}
+
+static void beep(float hz, uint32_t ms) {
+  M5.Speaker.setVolume((uint8_t)s_vol);
+  M5.Speaker.tone(hz, ms, -1, true);
+  s_micDirty = true;
+}
+
+// ================================================================ 键盘
+/* fn+0：在线/离线切换。断开再上线要重新 init 分片层，
+ * 而且 rxbuf 必须能重新 malloc 成功——所以只能走 protoStart/protoStop 这一对。 */
+static void toggleOnline() {
+  if (enow::up()) protoStop();
+  else             protoStart(s_group, s_chan);
+}
+/* 键事件统一表示：真键盘和串口注入都走 applyKeys() 这一条路径。
+ *
+ * 为什么不直接在串口命令里改 s_input：那样测不到输入法。
+ * CapLab 的老教训是「屏幕没动 = 用户以为按键没反应」，
+ * 所以自动化验证必须覆盖「按键 → 界面/缓冲变化」整条链路，
+ * 而不是绕过键盘去改数据。 */
+struct KeyEv {
+  bool fn = false, del = false, ent = false, tab = false;
+  char word[8] = {0};
+  int  n = 0;
+};
+
+// ---- 设置页交互 ----
+/* 改完组号/信道必须重新 protoStart：ESP-NOW 这边组号是软件过滤，
+ * 但 g_link 里的 group 也要跟着换，否则新组号的消息会被分片层当别人的丢掉。 */
+static void setApply() {
+  switch (s_setSel) {
+    case 0: {
+      const long g = atol(s_setBuf);
+      if (g < 1 || g > 9999) { toast("组号要 1-9999", cfg::WARN); return; }
+      s_group = (uint16_t)g;
+      break;
+    }
+    case 1:
+      s_chan = (uint8_t)(s_chan >= 13 ? 1 : s_chan + 1);
+      break;
+    case 2: {
+      // 昵称：空串表示"不广播名字"，对端就退回显示本机 ID
+      strncpy(s_nick, s_setBuf, sizeof s_nick - 1);
+      s_nick[sizeof s_nick - 1] = 0;
+      s_prefs.putString("nick", s_nick);
+      if (enow::up()) { sendBeacon(); s_lastBeacon = millis(); }  // 让对端马上看到
+      char b[32];
+      snprintf(b, sizeof b, "昵称 = %s", s_nick[0] ? s_nick : "(空)");
+      toast(b, cfg::OK);
+      s_dirty = true;
+      return;
+    }
+    case 3:
+      s_voiceSec = (s_voiceSec >= kVoiceSec) ? 1 : s_voiceSec + 1;
+      return;                        // 不用重连
+    case 4:
+      s_vol += 30;
+      if (s_vol > 255) s_vol = 60;
+      M5.Speaker.setVolume((uint8_t)s_vol);
+      return;
+    default:
+      memset(s_msgs, 0, sizeof s_msgs);
+      s_msgPos = 0; s_scroll = 0; s_curOut = -1;
+      memset(s_out, 0, sizeof s_out);
+      s_msgsDirty = true;
+      s_lastMsgAt = millis() - 11000;      // 让 loop 下一轮立刻落盘（n=0 → remove）
+      toast("历史已清空", cfg::OK);
+      return;
+  }
+  // 组号/信道变了 → 重连（protoStart 内部会把新值写回 NVS）
+  if (enow::up()) protoStart(s_group, s_chan);
+  else            { s_prefs.putUInt("group", s_group); s_prefs.putUInt("chan", s_chan); }
+}
+
+static void applyKeysSet(const KeyEv& ev) {
+  // 编辑组号：只吃数字
+  if (s_setEdit) {
+    for (int i = 0; i < ev.n; i++) {
+      const char c = ev.word[i];
+      const size_t k = strlen(s_setBuf);
+      if (s_setEdit == 1) {
+        // 组号：只吃数字，最多 4 位
+        if (c >= '0' && c <= '9' && k < 4) {
+          s_setBuf[k] = c;
+          s_setBuf[k + 1] = 0;
+        }
+      } else {
+        // 昵称：字母/数字/-/空格，最多 8 个（BEACON 的 name 字段不长）
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '-' || c == ' ';
+        if (ok && k < 8) {
+          s_setBuf[k] = c;
+          s_setBuf[k + 1] = 0;
+        }
+      }
+    }
+    if (ev.del) {
+      size_t k = strlen(s_setBuf);
+      if (k) s_setBuf[k - 1] = 0;
+    }
+    if (ev.ent) {
+      s_setEdit = 0;
+      setApply();
+    }
+    s_dirty = true;
+    return;
+  }
+
+  for (int i = 0; i < ev.n; i++) {
+    const char c = ev.word[i];
+    if (ev.fn && (c == 'u' || c == 'U')) { s_setSel = (s_setSel + kSetItems - 1) % kSetItems; s_dirty = true; return; }
+    if (ev.fn && (c == 'd' || c == 'D')) { s_setSel = (s_setSel + 1) % kSetItems; s_dirty = true; return; }
+    if (ev.fn && (c == 's' || c == 'S')) { s_page = 0; s_dirty = true; return; }
+  }
+
+  if (ev.tab) { s_setSel = (s_setSel + 1) % kSetItems; s_dirty = true; return; }
+  if (ev.del) { s_page = 0; s_dirty = true; return; }
+  if (ev.ent) {
+    if (s_setSel == 0) {
+      s_setEdit = 1;
+      snprintf(s_setBuf, sizeof s_setBuf, "%u", (unsigned)s_group);
+    } else if (s_setSel == 2) {
+      s_setEdit = 2;
+      snprintf(s_setBuf, sizeof s_setBuf, "%s", s_nick);
+    } else {
+      setApply();
+    }
+    s_dirty = true;
+  }
+}
+
+static void applyKeys(const KeyEv& ev) {
+  if (s_page == 1) { applyKeysSet(ev); return; }
+
+  const bool fn = ev.fn, del = ev.del, ent = ev.ent, tab = ev.tab;
+
+  bool handled = false;
+  for (int i = 0; i < ev.n; i++) {
+    const char c = ev.word[i];
+    // ⚠ fn+空格 必须判在"空格"之前，否则永远切不了中英
+    if (fn && c == ' ') {
+      ime::toggle();
+      toast(ime::on() ? "中文" : "English", cfg::ACCENT);
+      handled = true;
+      continue;
+    }
+    // fn+u / fn+d 翻历史（没有独立方向键）
+    if (fn && (c == 'u' || c == 'U')) {
+      if (s_scroll < kMsgSlots - 1) s_scroll++;
+      s_dirty = true;
+      handled = true;
+      continue;
+    }
+    if (fn && (c == 'd' || c == 'D')) {
+      if (s_scroll > 0) s_scroll--;
+      s_dirty = true;
+      handled = true;
+      continue;
+    }
+    // 字母组拼音 / 1-4 选候选，都要在 fn+数字 之前排除
+    if (fn && c >= '1' && c <= '8') { quickSend(c - '1'); handled = true; continue; }
+    // fn+0：上线/离线（真机上唯一的协议开关入口，不能只留串口命令）
+    if (fn && c == '0') { toggleOnline(); handled = true; continue; }
+    // fn+s：设置页（组号/信道不改就只能和同组设备通，必须有界面入口）
+    if (fn && (c == 's' || c == 'S')) {
+      s_page = 1; s_setSel = 0; s_setEdit = false;
+      s_dirty = true; handled = true; continue;
+    }
+
+    if (ime::on()) {
+      if (c >= '1' && c <= '4' && ime::count() > 0) {
+        const char* t = ime::commit(c - '1');
+        if (t && *t) inAppend(t);
+        handled = true;
+        continue;
+      }
+      if (c >= 'a' && c <= 'z') { ime::feed(c); handled = true; continue; }
+      if (c == ' ') {
+        if (ime::hasBuf()) {
+          const char* t = ime::commit(ime::sel());
+          if (t && *t) inAppend(t);
+        } else {
+          inAppend(" ");
+        }
+        handled = true;
+        continue;
+      }
+    }
+    char b[2] = {c, 0};
+    inAppend(b);
+    handled = true;
+  }
+
+  if (handled) { s_dirty = true; return; }
+
+  if (del) {
+    if (ime::on() && ime::hasBuf()) ime::backspace();
+    else inBackspace();
+  } else if (ent && fn) {
+    recordVoice();                 // fn+ENTER：录 3 秒语音条
+  } else if (ent) {
+    if (ime::on() && ime::hasBuf()) {
+      const char* t = ime::commit(ime::sel());
+      if (t && *t) inAppend(t);
+    } else if (s_ilen == 0 && s_lastVoiceLen) {
+      playLastVoice();             // 输入框空着按 ENTER = 播放最后一条语音
+    } else {
+      sendInput();
+    }
+  } else if (tab && ime::on()) {
+    ime::nextPage();
+  }
+  s_dirty = true;
+}
+
+static void onKey() {
+  auto& kb = M5Cardputer.Keyboard;
+  if (!kb.isChange() || !kb.isPressed()) return;
+  auto st = kb.keysState();
+
+  KeyEv ev;
+  ev.fn  = st.fn;
+  ev.del = st.del;
+  ev.ent = st.enter;
+  ev.tab = st.tab;
+  for (char c : st.word) {
+    if (ev.n >= (int)sizeof(ev.word) - 1) break;
+    ev.word[ev.n++] = c;
+  }
+  applyKeys(ev);
+}
+
+/* 串口注入：与真按键完全同一条路径。
+ *   key z            普通字符
+ *   key fn+SPACE     切中英
+ *   key ENTER / DEL / TAB / SPACE / fn+ENTER
+ *   keys zhongguo    一次注入一串（组拼音用，避免 8 次往返） */
+static void injectKey(const char* spec) {
+  if (!spec || !*spec) return;
+  KeyEv ev;
+  if (!strncmp(spec, "fn+", 3)) { ev.fn = true; spec += 3; }
+
+  if (!strcmp(spec, "ENTER"))      ev.ent = true;
+  else if (!strcmp(spec, "DEL"))   ev.del = true;
+  else if (!strcmp(spec, "TAB"))   ev.tab = true;
+  else if (!strcmp(spec, "SPACE")) ev.word[ev.n++] = ' ';
+  else if (spec[0] && !spec[1])    ev.word[ev.n++] = spec[0];
+  else { Serial.printf("key? %s\n", spec); return; }
+
+  applyKeys(ev);
+  Serial.printf("key %s in=[%s] ime=%d buf=%s\n", spec, s_input,
+                (int)ime::on(), ime::hasBuf() ? ime::buf() : "-");
+}
+
+// ================================================================ 串口抓图
+/* RLE + base64 分块，每块带 CRC32 —— 协议与 CapLab/CapChat 一致，
+ * tools/dev.py snap 直接可用。
+ * 不分块必挂：USB CDC 没流控，一次喷 20KB base64 会静默丢字节。 */
+static const char*   kB64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+static const size_t  kSnapChunk = 240;      // RLE 字节/块
+/* 静态 24KB，不走堆：这块板子内部 RAM 已经很紧，
+ * 抓图时再 malloc 48KB 大概率失败（实测报 "ERR snap nomem"）。 */
+static uint8_t       s_rle[24576];
+static size_t        s_rleLen = 0;
+
+static void snapEmitChunk(size_t idx) {
+  const size_t off = idx * kSnapChunk;
+  if (!s_rle || off >= s_rleLen) return;
+  size_t n = s_rleLen - off;
+  if (n > kSnapChunk) n = kSnapChunk;
+
+  uint32_t crc = 0xFFFFFFFFu;
+  for (size_t i = 0; i < n; i++) {
+    crc ^= s_rle[off + i];
+    for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xEDB88320u & (-(int32_t)(crc & 1)));
+  }
+  Serial.printf("C%u %08x:", (unsigned)idx, (unsigned)(crc ^ 0xFFFFFFFFu));
+
+  char out[4];
+  size_t o = 0;
+  for (size_t j = 0; j < n; j += 3) {
+    uint32_t v = (uint32_t)s_rle[off + j] << 16;
+    if (j + 1 < n) v |= (uint32_t)s_rle[off + j + 1] << 8;
+    if (j + 2 < n) v |= (uint32_t)s_rle[off + j + 2];
+    out[o++] = kB64[(v >> 18) & 63];
+    out[o++] = kB64[(v >> 12) & 63];
+    out[o++] = kB64[(v >> 6) & 63];
+    out[o++] = kB64[v & 63];
+    if (o == 4) { Serial.write((const uint8_t*)out, o); o = 0; }
+  }
+  if (o) Serial.write((const uint8_t*)out, o);
+  Serial.println();
+}
+
+static void cmdSnap() {
+  drawAll();
+
+  const size_t cap = sizeof s_rle;   // 典型界面 RLE 后 1~4KB，24KB 足够
+
+  size_t n = 0;
+  const uint8_t* raw = ui::framebuffer(n);
+  if (!raw) { Serial.println("ERR snap nofb"); return; }
+  const uint16_t* px = (const uint16_t*)raw;
+  const size_t total = (size_t)cfg::W * cfg::H;
+
+  size_t k = 0, i = 0;
+  while (i < total && k + 3 <= cap) {
+    const uint16_t c = px[i];
+    size_t run = 1;
+    while (i + run < total && px[i + run] == c && run < 255) run++;
+    s_rle[k++] = (uint8_t)run;
+    s_rle[k++] = (uint8_t)(c & 0xFF);
+    s_rle[k++] = (uint8_t)(c >> 8);
+    i += run;
+  }
+  s_rleLen = k;
+
+  const size_t chunks = (k + kSnapChunk - 1) / kSnapChunk;
+  Serial.printf("SNAP %d %d RLE %u CHUNKS %u\n", cfg::W, cfg::H,
+                (unsigned)(k / 3), (unsigned)chunks);
+  for (size_t c = 0; c < chunks; c++) snapEmitChunk(c);
+  Serial.flush();
+}
+
+// ================================================================ 串口命令
+static char s_cmd[256];
+static int  s_clen = 0;
+
+static void cmdStat() {
+  auto a = g_link.stats();
+  auto e = enow::stats();
+  Serial.printf("stat up=%d id=%04X g%u ch%u pos=%d free=%uKB\n",
+                (int)enow::up(), s_selfId, (unsigned)s_group, (unsigned)s_chan,
+                s_msgPos, (unsigned)(esp_get_free_heap_size() / 1024));
+  Serial.printf("link tx=%u/%u rx=%u retry=%u dup=%u relay=%u drop=%u\n",
+                (unsigned)a.txMsgs, (unsigned)a.txFails, (unsigned)a.rxMsgs,
+                (unsigned)a.retries, (unsigned)a.dupMsgs, (unsigned)a.relayed,
+                (unsigned)a.dropped);
+  Serial.printf("enow ok=%u fail=%u err=%u busy=%u rx=%u drop=%u %.1fkbps\n",
+                (unsigned)e.txOk, (unsigned)e.txFail, (unsigned)e.txErr,
+                (unsigned)e.txBusy, (unsigned)e.rx, (unsigned)e.rxDrop,
+                enow::txKbps());
+  Serial.printf("ime ready=%d on=%d\n", (int)ime::ready(), (int)ime::on());
+  Serial.printf("voice buf=%d last=%uB dur=%ums\n", (int)(s_lastVoice != nullptr),
+                (unsigned)s_lastVoiceLen, (unsigned)s_lastVoiceDur);
+}
+
+static void handle(char* line) {
+  while (*line == ' ') line++;
+  if (!*line) return;
+
+  if (!strncmp(line, "en", 2) && (line[2] == 0 || line[2] == ' ')) {
+    uint16_t g = s_group;
+    if (line[2] == ' ') g = (uint16_t)atoi(line + 3);
+    if (!g || g > 9999) g = 427;
+    protoStart(g, s_chan);
+  } else if (!strcmp(line, "off")) {
+    protoStop();
+  } else if (!strncmp(line, "send ", 5)) {
+    const char* t = line + 5;
+    queueText(proto::K_TEXT, t, strlen(t));
+    Serial.println("已入发件箱");
+  } else if (!strncmp(line, "big", 3)) {
+    int n = atoi(line + 3);
+    if (n <= 0) n = 1000;
+    if (n > 4000) n = 4000;
+    static char big[4001];
+    for (int i = 0; i < n; i++) big[i] = (char)('a' + (i % 26));
+    big[n] = 0;
+    queueText(proto::K_TEXT, big, n);
+  } else if (!strncmp(line, "self", 4)) {
+    if (line[4] == ' ') s_selfLoop = atoi(line + 5) != 0;
+    else                 s_selfLoop = !s_selfLoop;
+    Serial.printf("self loop = %d\n", (int)s_selfLoop);
+  } else if (!strcmp(line, "mbox")) {
+    /* 从最新往回列（msgAt(0) 就是最新）。
+     * 早先从 kMsgSlots-1（最老）开始、遇空槽就 break —— 缓冲没填满时
+     * 第一个槽永远是空的，于是「有消息也打不出来」，排查时白折腾半天。
+     * 末尾一定打一行计数：否则分不清「真的没消息」和「命令没跑到」。 */
+    int cnt = 0;
+    for (int back = 0; back < kMsgSlots; back++) {
+      const Msg* m = msgAt(back);
+      if (!m) break;
+      Serial.printf("%d %s %04X %s\n", back, m->mine ? "me" : "rx", m->src, m->text);
+      ++cnt;
+    }
+    Serial.printf("mbox n=%d\n", cnt);
+  } else if (!strcmp(line, "peer")) {
+    Serial.println("peer: BEACON 只在串口可见");
+  } else if (!strncmp(line, "chan", 4)) {
+    int v = atoi(line + 4);
+    if (v < 1) v = 1;
+    if (v > 13) v = 13;
+    s_chan = (uint8_t)v;
+    if (enow::up()) protoStart(s_group, s_chan);
+    Serial.printf("chan=%u\n", s_chan);
+  } else if (!strcmp(line, "snap")) {
+    cmdSnap();
+  } else if (!strncmp(line, "chunk", 5)) {
+    snapEmitChunk((size_t)atoi(line + 5));
+  } else if (!strcmp(line, "stat")) {
+    cmdStat();
+  } else if (!strcmp(line, "ime")) {
+    ime::diag();
+  } else if (!strncmp(line, "keys ", 5)) {
+    for (const char* p = line + 5; *p; ++p) {
+      KeyEv ev;
+      ev.word[0] = *p;
+      ev.n = 1;
+      applyKeys(ev);
+    }
+    Serial.printf("keys %s in=[%s] buf=%s\n", line + 5, s_input,
+                  ime::hasBuf() ? ime::buf() : "-");
+  } else if (!strncmp(line, "key ", 4)) {
+    injectKey(line + 4);
+  } else if (!strcmp(line, "in")) {
+    Serial.printf("in=[%s] ilen=%d ime=%d buf=%s sel=%d n=%d\n", s_input, s_ilen,
+                  (int)ime::on(), ime::hasBuf() ? ime::buf() : "-",
+                  ime::sel(), ime::count());
+  } else if (!strcmp(line, "iclr")) {
+    /* 回归脚本要清输入框。用连按 DEL 清是不行的：
+     * 上一轮测了 60 个字符的长输入，4 次 DEL 根本删不完，
+     * 残留会污染下一轮的所有断言（实测 B1..D1 集体假失败）。 */
+    inClear();
+    Serial.printf("in=[]\n");
+  } else if (!strncmp(line, "page", 4)) {
+    s_page = (line[4] && atoi(line + 4)) ? 1 : 0;
+    s_setSel = 0;
+    s_setEdit = false;
+    s_dirty = true;
+    Serial.printf("page=%d\n", s_page);
+  } else if (!strcmp(line, "tw")) {
+    /* 混排重叠的取证：把每个字符 textWidth 和整串 textWidth 全打出来。
+     * 若 textWidth("3秒") != textWidth("3") + textWidth("秒")，说明字体
+     * 宽度表对数字/汉字的组合在骗人，排版只能自己逐个累加。 */
+    Serial.printf("tw a=%d 3=%d 0=%d v=%d .=%d 中=%d 秒=%d\n",
+                  ui::cnWidth("a"), ui::cnWidth("3"), ui::cnWidth("0"),
+                  ui::cnWidth("v"), ui::cnWidth("."),
+                  ui::cnWidth("中"), ui::cnWidth("秒"));
+    Serial.printf("tw abc=%d v0=%d 3秒=%d a中=%d v版=%d\n",
+                  ui::cnWidth("abc"), ui::cnWidth("v0"),
+                  ui::cnWidth("3秒"), ui::cnWidth("a中"), ui::cnWidth("v版"));
+  } else if (!strncmp(line, "dtest", 5)) {
+    s_dtest = (line[5] != 0) && atoi(line + 6) != 0;
+    if (s_dtest) drawDtest();
+    else s_dirty = true;
+    Serial.printf("dtest=%d\n", (int)s_dtest);
+  } else if (!strncmp(line, "nick", 4)) {
+    if (line[4] == ' ') {
+      strncpy(s_nick, line + 5, sizeof s_nick - 1);
+      s_nick[sizeof s_nick - 1] = 0;
+      s_prefs.putString("nick", s_nick);
+      if (enow::up()) { sendBeacon(); s_lastBeacon = millis(); }
+      s_dirty = true;
+    }
+    Serial.printf("nick=[%s] peer=[%s]\n", s_nick, s_peerNick);
+  } else if (!strcmp(line, "cfg")) {
+    Serial.printf("cfg group=%u chan=%u vol=%d voice=%u up=%d\n",
+                  (unsigned)s_group, (unsigned)s_chan, s_vol,
+                  (unsigned)s_voiceSec, (int)enow::up());
+  } else if (!strncmp(line, "vlen", 4)) {
+    // 语音时长只能走设置页对人来说太绕，给回归脚本留个后门
+    uint32_t v = (uint32_t)atoi(line + 4);
+    if (v >= 1 && v <= kVoiceSec) { s_voiceSec = v; Serial.printf("vlen=%u\n", (unsigned)v); }
+    else                          Serial.printf("vlen? 1-%u\n", (unsigned)kVoiceSec);
+  } else if (!strcmp(line, "clear")) {
+    memset(s_msgs, 0, sizeof s_msgs);
+    s_msgPos = 0; s_scroll = 0; s_curOut = -1;
+    memset(s_out, 0, sizeof s_out);
+    s_msgsDirty = true;
+    s_lastMsgAt = millis() - 11000;        // 立刻落盘（n=0 → remove blob）
+    s_dirty = true;
+    Serial.println("cleared");
+  } else if (!strcmp(line, "cn")) {
+    ime::toggle();
+    Serial.printf("ime on=%d\n", (int)ime::on());
+  } else if (!strncmp(line, "voice", 5)) {
+    uint32_t sec = line[5] ? (uint32_t)atoi(line + 5) : kVoiceSec;
+    recordVoice(sec);
+  } else if (!strcmp(line, "vplay")) {
+    playLastVoice();
+  } else if (!strncmp(line, "quick", 5)) {
+    int i = atoi(line + 5);
+    quickSend(i > 0 ? i - 1 : 0);
+  } else if (!strncmp(line, "rec", 3)) {
+    uint32_t sec = line[3] ? (uint32_t)atoi(line + 3) : 3;
+    if (recSeconds(sec)) { analyze("录"); loudnessBoost(); }
+  } else if (!strcmp(line, "play")) {
+    playLast();
+  } else if (!strncmp(line, "loop", 4)) {
+    uint32_t sec = line[4] ? (uint32_t)atoi(line + 4) : 3;
+    if (recSeconds(sec)) { analyze("录"); loudnessBoost(); playLast(); }
+  } else if (!strncmp(line, "beep", 4)) {
+    uint32_t ms = 2000;
+    float hz = 1000;
+    sscanf(line + 4, "%u %f", &ms, &hz);
+    beep(hz, ms);
+  } else if (!strncmp(line, "gain", 4)) {
+    int v = atoi(line + 4);
+    if (v < 1) v = 1;
+    if (v > 255) v = 255;
+    auto c = M5.Mic.config();
+    c.magnification = (uint8_t)v;
+    M5.Mic.end();
+    M5.Mic.config(c);
+    s_micOk = M5.Mic.begin();
+    if (s_micOk) delay(1200);
+    s_micDirty = false;
+    Serial.printf("gain=%d\n", v);
+  } else if (!strncmp(line, "vol", 3)) {
+    int v = atoi(line + 3);
+    if (v < 0) v = 0;
+    if (v > 255) v = 255;
+    s_vol = v;
+    M5.Speaker.setVolume((uint8_t)s_vol);
+    Serial.printf("vol=%d\n", s_vol);
+  } else if (!strcmp(line, "last")) {
+    analyze("last");
+  } else if (!strcmp(line, "mic")) {
+    auto c = M5.Mic.config();
+    Serial.printf("mic %d run=%d gain=%d\n", (int)s_micOk, (int)M5.Mic.isRunning(),
+                  (int)c.magnification);
+  } else {
+    Serial.printf("未知: %s\n", line);
+  }
+}
+
+// ================================================================ setup / loop
+void setup() {
+  auto cfgM5 = M5.config();
+  M5Cardputer.begin(cfgM5, true);
+  M5Cardputer.Display.setRotation(1);
+
+  Serial.begin(115200);
+  delay(500);
+  Serial.println();
+  Serial.flush();
+
+  if (!ui::begin()) Serial.println("ui::begin 失败");
+
+  /* 4 秒就够：语音条只用 3 秒（48KB PCM → 24KB μ-law），
+   * 再往上要的每一秒都是 16KB 内部 RAM，而没有 PSRAM 可借。 */
+  s_cap = (size_t)kRate * 4;
+  s_buf = (int16_t*)malloc(s_cap * sizeof(int16_t));
+  if (!s_buf) {
+    s_cap = (size_t)kRate * 2;
+    s_buf = (int16_t*)malloc(s_cap * sizeof(int16_t));
+  }
+
+  // 最后一条收到的语音（μ-law）。分配失败就只是没有语音功能，聊天照常。
+  s_lastVoice = (uint8_t*)malloc(kUlawMax);
+  if (!s_lastVoice) Serial.println("!! 语音缓冲分配失败，语音功能关闭");
+
+  M5.Speaker.setVolume((uint8_t)s_vol);
+  s_micOk = M5.Mic.begin();
+
+  // 词库在 flash 0x500000（与 CapChat 共用），有就开中文
+  bool imeOk = ime::begin();
+
+  /* 开机即上线：这是个聊天盒，不是开发板。
+   * 早先只能靠串口 `en` 开协议，真机上用户打完字按 ENTER 只会看到
+   * 输入框清空 + 一句 "先开协议：en"，等于没法用。
+   * 组号/信道从 NVS 读，没存过就用 427 / ch1。 */
+  s_prefs.begin("captalk", false);
+  {
+    uint32_t g = s_prefs.getUInt("group", 427);
+    uint32_t c = s_prefs.getUInt("chan", 1);
+    s_group = (g >= 1 && g <= 9999) ? (uint16_t)g : 427;
+    s_chan  = (c >= 1 && c <= 13) ? (uint8_t)c : 1;
+    String nk = s_prefs.getString("nick", "");
+    strncpy(s_nick, nk.c_str(), sizeof s_nick - 1);
+    s_nick[sizeof s_nick - 1] = 0;
+  }
+  protoStart(s_group, s_chan);
+  msgsLoad();          // 必须在 protoStart 之后：selfId 定了才认得自己的消息
+
+  Serial.printf("CapTalk %s  ime=%d mem=%uKB\n", cfg::FW_VERSION, (int)imeOk,
+                (unsigned)(esp_get_free_heap_size() / 1024));
+  Serial.println("cmd: en/off / key / keys / in / send / big / voice / vplay / self / mbox / stat / ime");
+
+  toast(imeOk ? "READY" : "READY 无词库", cfg::OK);
+  drawAll();
+}
+
+void loop() {
+  M5Cardputer.update();
+  onKey();
+
+  if (enow::up()) {
+    enow::poll();
+    g_link.tick(millis());
+    pumpOut(millis());
+    if ((int32_t)(millis() - s_lastBeacon) > 5000) {
+      s_lastBeacon = millis();
+      sendBeacon();
+    }
+  }
+
+  // 光标闪 + toast 到期擦除：至少 120ms 重绘一次
+  static uint32_t s_lastDraw = 0;
+  uint32_t now = millis();
+  bool need = s_dirty || (uint32_t)(now - s_lastDraw) > 600;
+  if (need && (uint32_t)(now - s_lastDraw) > 100) {
+    drawAll();
+    s_lastDraw = now;
+  }
+
+  // 消息落盘：静默 10 秒才写，一次对话只写一次 NVS（见 msgsSave 注释）
+  if (s_msgsDirty && (uint32_t)(now - s_lastMsgAt) > 10000) msgsSave();
+
+  while (Serial.available()) {
+    char c = (char)Serial.read();
+    if (c == '\r') continue;
+    if (c == '\n') {
+      s_cmd[s_clen] = 0;
+      handle(s_cmd);
+      s_clen = 0;
+    } else if (s_clen < (int)sizeof(s_cmd) - 1) {
+      s_cmd[s_clen++] = c;
+    }
+  }
+  delay(3);
+}

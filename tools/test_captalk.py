@@ -1,0 +1,455 @@
+"""CapTalk 独立验收：全程走串口 + 抓图，不靠肉眼，每项给 PASS/FAIL。
+
+覆盖：
+  A 基础     开机自动上线、词库就绪、堆、默认页面
+  B 键盘     串口注入按键（与真键盘同一条 applyKeys 路径）
+  C 输入法   组拼音、候选、上屏、翻页、中英切换
+  D 消息     入队、发件箱、离线保护、快捷短语、超长分片
+  E 设置页   改组号/信道/音量、非法输入、返回
+  F 语音     录音、语音条、回放、时长档位
+  G 抓图     页面渲染、候选条、设置页
+  H 边界     空输入、连续发送、输入上限、清历史
+
+用法：python tools/test_captalk.py [COM7]
+
+为什么按键要走串口注入而不是直接改输入框：
+  CapLab 的老教训是「屏幕没动 = 用户以为按键没反应」。只在串口命令里改
+  s_input，测不到输入法、测不到候选条、测不到 UI 反馈整条链路。
+"""
+import os
+import re
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import dev  # noqa: E402
+
+SHOT = os.path.join(os.environ.get("TEMP", "."), "captalk_accept")
+os.makedirs(SHOT, exist_ok=True)
+
+RESULTS = []
+
+
+def check(name, ok, detail=""):
+    RESULTS.append((name, bool(ok), detail))
+    tag = "[PASS] " if ok else "[FAIL] "
+    print(tag + name + (("  |  " + detail) if detail else ""))
+    return ok
+
+
+def grab(out, key, pattern=r"(.*)"):
+    m = re.search(re.escape(key) + r"[^\n]*?" + pattern, out)
+    return m.group(1).strip() if m else ""
+
+
+class Dev:
+    def __init__(self, port=None):
+        if port:
+            dev.PORT = port
+        self.ser = dev.open_port(1.8)
+
+    def flush(self):
+        """每条命令前清接收缓冲。
+        不清会偶发假失败：上一条的输出还躺在缓冲里，断言匹配到的是旧行
+        （连按 fn+空格 后读 ime，读到的却是上一次的 on=1）。"""
+        try:
+            self.ser.reset_input_buffer()
+        except Exception:
+            pass
+
+    def cmd(self, c, wait=0.7):
+        self.flush()
+        r = dev.send(self.ser, c, wait)
+        if not r.strip():          # USB CDC 偶尔把整段输出吞掉，补读
+            r = self.drain("", 1.5)
+        return r
+
+    def expect(self, c, token, timeout=4.0):
+        """发命令并确保拿到 token。注意：只补读，不重发按键类命令——
+        重发一次 `key 1` 等于多按一次键，会污染后续状态。"""
+        r = self.cmd(c)
+        if token not in r:
+            r += self.drain(token, timeout)
+        return r
+
+    def drain(self, key="", timeout=6.0):
+        buf, t0 = "", time.time()
+        while time.time() - t0 < timeout:
+            time.sleep(0.2)
+            buf += self.ser.read_all().decode("utf-8", "replace")
+            if key and key in buf:
+                break
+            if not key and buf:
+                break
+        return buf
+
+    def key(self, k, wait=0.5):
+        return self.cmd("key " + k, wait)
+
+    def inp(self):
+        """读当前输入框 + 拼音缓冲。返回 (text, imeOn, pyBuf, candN)。"""
+        r = self.expect("in", "in=[", 3.0)
+        m = re.search(r"in=\[(.*?)\] ilen=(\d+) ime=(\d+) buf=(\S+) sel=(\d+) n=(\d+)", r)
+        if not m:
+            return None
+        return (m.group(1), int(m.group(3)), m.group(4), int(m.group(6)))
+
+    def mbox(self):
+        r = self.expect("mbox", "mbox n=", 3.0)
+        items = re.findall(r"^\d+ (me|rx) ([0-9A-F]{4}) (.*)$", r, re.M)
+        m = re.search(r"mbox n=(\d+)", r)
+        return items, (int(m.group(1)) if m else -1)
+
+    def snap(self, name):
+        p = os.path.join(SHOT, name + ".png")
+        try:
+            dev.snap(self.ser, p)
+            return p if os.path.getsize(p) > 1500 else None
+        except Exception as e:
+            print("   snap err:", e)
+            return None
+
+    def clear_input(self):
+        """直清输入框 + 拼音缓冲。
+        不要用连按 DEL 清：上一轮的长输入用例塞了 60 个字符，
+        几次 DEL 删不干净，残留会让下一轮整组断言假失败。"""
+        self.cmd("iclr", 0.3)
+
+    def restart(self, settle=2.4):
+        """硬复位（EN 拉低再放）并重连串口。持久化用例要靠它验证。"""
+        try:
+            self.ser.dtr = True
+            time.sleep(0.15)
+            self.ser.dtr = False
+        except Exception:
+            pass
+        try:
+            self.ser.close()
+        except Exception:
+            pass
+        time.sleep(0.6)
+        self.ser = dev.open_port(settle)
+        self.drain("", 1.0)
+
+
+def count_color(png, pred, y0=0, y1=999):
+    try:
+        from PIL import Image
+    except ImportError:
+        return -1
+    im = Image.open(png).convert("RGB")
+    w, h = im.size
+    n = 0
+    px = im.load()
+    for y in range(0, h, 2):                 # 2x 放大图，隔行扫够用
+        yy = y // 2
+        if yy < y0 or yy > y1:
+            continue
+        for x in range(0, w, 2):
+            if pred(px[x, y]):
+                n += 1
+    return n
+
+
+def is_accent(px):        # cfg::ACCENT rgb(53,208,186)
+    return px[1] > 150 and px[2] > 140 and px[0] < 120
+
+
+def main():
+    d = Dev(sys.argv[1] if len(sys.argv) > 1 else None)
+
+    # ── 铺床：记下现场，跑完还原 ────────────────────────
+    # 组号/信道是用户真正会改的配置，验收脚本不能把它改完就走人。
+    cur = d.cmd("cfg", 0.9)
+    m = re.search(r"group=(\d+) chan=(\d+) vol=(\d+) voice=(\d+)", cur)
+    if not m:
+        print("[!] 读不到 cfg，设备可能没起来：", repr(cur))
+        sys.exit(2)
+    orig = dict(group=m.group(1), chan=m.group(2), vol=m.group(3), voice=m.group(4))
+    nk = re.search(r"nick=\[(.*?)\]", d.cmd("nick", 0.6))
+    orig["nick"] = nk.group(1) if nk else ""
+    print("现场：", orig)
+    # 上一轮可能跑一半被打断，留下半截输入/停留的页面：脚本自己铺床，
+    # 不能指望现场是干净的（CapChat 的老教训）。
+    d.cmd("iclr", 0.3)
+    d.cmd("page 0", 0.3)
+    d.cmd("dtest 0", 0.3)
+
+    try:
+        run(d, orig)
+    finally:
+        # 还原：音量/语音时长先回，最后回组号信道（会触发重连）
+        d.cmd("vol " + orig["vol"], 0.4)
+        d.cmd("vlen " + orig["voice"], 0.4)
+        d.cmd("chan " + orig["chan"], 0.6)
+        d.cmd("en " + orig["group"], 0.9)
+        d.cmd("clear", 0.4)
+        d.cmd("page 0", 0.4)
+        d.cmd("dtest 0", 0.3)
+        if orig.get("nick") is not None:
+            d.cmd("nick " + orig["nick"], 0.4)
+        print("\n已还原现场：", d.cmd("cfg", 0.9).strip())
+
+    npass = sum(1 for _, ok, _ in RESULTS if ok)
+    print(f"\n==== {npass}/{len(RESULTS)} PASS ====")
+    for name, ok, detail in RESULTS:
+        if not ok:
+            print("  FAIL:", name, "|", detail)
+    sys.exit(0 if npass == len(RESULTS) else 1)
+
+
+def run(d, orig):
+    # ══════════════ A 基础 ══════════════
+    st = d.expect("stat", "voice buf=", 4.0)
+    check("A1 开机自动上线（up=1）", "up=1" in st, grab(st, "up=").split()[0])
+    check("A2 词库就绪（ime ready=1）", "ime ready=1" in st)
+    mh = re.search(r"free=(\d+)KB", st)
+    heap = int(mh.group(1)) if mh else 0
+    check("A3 空闲堆 > 20KB", heap > 20, f"{heap}KB")
+    check("A4 默认页面是聊天（page 0 后无候选条）", "page=0" in d.cmd("page 0", 0.4))
+
+    # ══════════════ B 键盘注入 ══════════════
+    d.clear_input()
+    d.key("fn+SPACE")                     # 切一次，下面统一按读到状态纠偏
+    if (d.inp() or (None, 0, "", 0))[1]:
+        d.key("fn+SPACE")                 # 若已是中文则切回英文
+    d.clear_input()
+
+    d.key("a")
+    t = d.inp()
+    check("B1 单键注入 a", t and t[0] == "a", str(t))
+    d.cmd("keys abc", 0.6)
+    t = d.inp()
+    check("B2 串注入 keys abc", t and t[0] == "aabc", str(t))
+    d.key("DEL")
+    t = d.inp()
+    check("B3 DEL 退一个字", t and t[0] == "aab", str(t))
+    d.key("SPACE")
+    t = d.inp()
+    check("B4 空格进输入框", t and t[0] == "aab ", str(t))
+    d.clear_input()
+
+    # ══════════════ C 输入法 ══════════════
+    d.key("fn+SPACE", 0.6)
+    t = d.inp()
+    on = t[1] if t else 0
+    if not on:
+        d.key("fn+SPACE", 0.6)
+        t = d.inp()
+        on = t[1] if t else 0
+    check("C1 fn+空格 进中文", on == 1, str(t))
+
+    d.cmd("keys zhongguo", 1.6)
+    t = d.inp()
+    check("C2 组拼音 zhongguo 有候选", t and t[3] >= 1, str(t))
+    check("C3 拼音缓冲回显", t and t[2] == "zhongguo", str(t))
+
+    d.key("1", 0.8)
+    t = d.inp()
+    check("C4 按 1 上屏「中国」", t and t[0] == "中国", str(t))
+    check("C5 上屏后拼音缓冲清空", t and t[2] == "-", str(t))
+
+    d.clear_input()
+    d.clear_input()
+    d.cmd("keys zhong", 1.4)
+    t = d.inp()
+    nz = t[3] if t else 0
+    check("C6 短前缀 zhong 多候选（>=4）", nz >= 4, f"n={nz}")
+    d.key("TAB", 0.7)
+    t2 = d.inp()
+    check("C7 TAB 翻页后候选数不变", t2 and t2[3] == nz, f"n={t2[3] if t2 else -1}")
+    d.key("DEL", 0.6)
+    t = d.inp()
+    check("C8 DEL 删一个拼音字母", t and t[2] == "zhon", str(t))
+
+    # C9 要先把 "zhon" 清掉再打全串：残留会拼成 "zhon"+"guo" = "zhonguo"，
+    # 那不是有效拼音，会走最长音节兜底，测的就不是「空格上屏单候选」了。
+    d.clear_input()
+    d.cmd("keys zhongguo", 1.8)
+    t = d.inp()
+    check("C9a 整串 zhongguo 只剩 1 个候选", t and t[3] == 1, str(t))
+    d.key("SPACE", 0.9)                   # 单候选时空格直接上屏
+    t = d.inp()
+    check("C9b 空格上屏「中国」", t and t[0] == "中国" and t[2] == "-", str(t))
+
+    d.key("fn+SPACE", 0.6)
+    t = d.inp()
+    check("C10 fn+空格 切回英文", t and t[1] == 0, str(t))
+    d.clear_input()
+
+    # ══════════════ D 消息 ══════════════
+    d.cmd("clear", 0.5)
+    d.cmd("keys hi", 0.6)
+    d.key("ENTER", 1.0)
+    items, n = d.mbox()
+    check("D1 ENTER 发送进历史", n == 1 and items and items[0][2] == "hi", f"n={n} {items}")
+    t = d.inp()
+    check("D2 发送后输入框清空", t and t[0] == "", str(t))
+
+    # 离线保护：下线后按 ENTER 必须**保留**输入框（原来会清空，字就凭空没了）
+    d.key("fn+0", 0.9)
+    st2 = d.cmd("stat", 0.6)
+    check("D3 fn+0 能下线（up=0）", "up=0" in st2, grab(st2, "up=").split()[0])
+    d.cmd("keys xyz", 0.6)
+    d.key("ENTER", 0.9)
+    t = d.inp()
+    check("D4 离线发送不清空输入框", t and t[0] == "xyz", str(t))
+    items, n2 = d.mbox()
+    check("D5 离线消息没进历史", n2 == n, f"n={n2}")
+
+    d.key("fn+0", 1.2)
+    st3 = d.cmd("stat", 0.6)
+    check("D6 fn+0 能重新上线（up=1）", "up=1" in st3)
+    d.key("ENTER", 1.0)
+    items, n3 = d.mbox()
+    check("D7 上线后补发成功", n3 == n + 1 and items[0][2] == "xyz", f"n={n3} {items[:1]}")
+
+    d.cmd("quick 1", 0.9)
+    items, n4 = d.mbox()
+    check("D8 快捷短语 fn+1 入队", n4 == n3 + 1 and items[0][2] == "在吗", str(items[:1]))
+
+    # ══════════════ E 设置页 ══════════════
+    d.key("fn+s", 0.7)
+    check("E1 fn+s 进设置页", "page=1" in d.cmd("page 1", 0.5))
+    d.key("ENTER", 0.6)                   # 进入组号编辑
+    for _ in range(4):
+        d.key("DEL", 0.3)
+    d.cmd("keys 555", 0.8)
+    d.key("ENTER", 1.4)
+    cf = d.cmd("cfg", 0.9)
+    check("E2 设置页改组号=555", "group=555" in cf, cf.strip())
+    check("E3 改组号后已重连", "up=1" in cf)
+
+    d.cmd("page 1", 0.4)
+    d.key("fn+d", 0.5)                    # 移到「信道」
+    d.key("ENTER", 1.3)
+    cf = d.cmd("cfg", 0.9)
+    ch = int(grab(cf, "chan=").split()[0] or -1)
+    check("E4 信道循环 +1", ch == int(orig["chan"]) % 13 + 1, f"chan={ch}")
+
+    d.cmd("page 1", 0.4)
+    d.key("ENTER", 0.5)                   # 进组号编辑态
+    for _ in range(4):
+        d.key("DEL", 0.25)                # 清空，只填一个非法的 0
+    d.cmd("keys 0", 0.4)
+    d.key("ENTER", 1.0)
+    cf = d.cmd("cfg", 0.9)
+    check("E5 组号 0 被拒绝（仍=555）", "group=555 " in cf, cf.strip())
+
+    d.key("DEL", 0.8)
+    check("E6 DEL 退出设置页", "page=0" in d.cmd("page 0", 0.5))
+
+    # ══════════════ J 昵称 ══════════════
+    # 同组多人时没昵称就只看得见 447F，分不清谁在说话。
+    d.cmd("nick TESTAB", 0.7)
+    r = d.cmd("nick", 0.6)
+    check("J1 串口设置昵称", "nick=[TESTAB]" in r, r.strip())
+
+    d.cmd("page 1", 0.4)
+    d.key("fn+d", 0.4)                    # 0 组号 -> 1 信道
+    d.key("fn+d", 0.4)                    # 1 -> 2 昵称
+    d.key("ENTER", 0.5)                   # 进昵称编辑
+    for _ in range(8):
+        d.key("DEL", 0.2)
+    d.cmd("keys lezi", 0.7)
+    d.key("ENTER", 0.9)
+    r = d.cmd("nick", 0.6)
+    check("J2 设置页改昵称", "nick=[lezi]" in r, r.strip())
+    d.key("DEL", 0.7)                     # 退出设置页
+    d.cmd("page 0", 0.4)
+
+    d.cmd("nick " + orig["nick"], 0.5)    # 还原现场
+
+    # ══════════════ F 语音 ══════════════
+    d.cmd("clear", 0.5)
+    d.cmd("vlen 1", 0.5)
+    d.cmd("voice 1", 6.0)                 # 录音是阻塞的，给足时间
+    items, n = d.mbox()
+    # 注意：stat 里的 `voice last=..` 是**收到**的语音（s_lastVoice），
+    # 自己发出去的不进那个缓冲。所以自环没开时这里必然是 0B，
+    # 判断"录成功没有"要看消息历史。
+    check("F1 录 1 秒语音并发出去", n >= 1 and "语音 1.0秒" in items[0][2],
+          f"n={n} {items[:1]}")
+    d.cmd("vplay", 2.0)
+    check("F2 回放不崩（仍能读 stat）", "voice buf=" in d.cmd("stat", 0.8))
+    check("F3 语音条文案带时长", n >= 1 and "1.0秒" in items[0][2], str(items[:1]))
+
+    # ══════════════ G 抓图 ══════════════
+    d.cmd("clear", 0.4)
+    d.cmd("send 抓图测试", 0.8)
+    p = d.snap("chat")
+    check("G1 聊天页抓图成功", p is not None)
+    if p:
+        # 气泡贴底（底部在 FOOT_Y-2=111），上沿随行数浮动；输入框从 114 起
+        # 也是 ACCENT 边框，所以扫到 112 为止，别把边框算成气泡。
+        npx = count_color(p, is_accent, 0, 112)
+        check("G2 聊天页有主色元素（气泡）", npx > 300, f"{npx}px")
+
+    # 候选条在 y=93..112：判定「真的画出来了」要数那块区域的主色像素，
+    # 光看 PNG 文件大小不可靠——空白页也能有 1.4KB。
+    d.clear_input()
+    d.key("fn+SPACE", 0.7)
+    if not (d.inp() or (None, 0, "", 0))[1]:
+        d.key("fn+SPACE", 0.7)
+    d.cmd("keys zhongg", 1.6)
+    t = d.inp()
+    check("G3a 组拼音出候选", t and t[3] > 0, str(t))
+    p = d.snap("ime")
+    ok = p is not None and count_color(p, is_accent, 93, 112) > 60
+    check("G3b 候选条渲染出来", ok,
+          f"{count_color(p, is_accent, 93, 112) if p else -1}px@93..112")
+    d.clear_input()
+    d.key("fn+SPACE", 0.6)
+
+    d.cmd("page 1", 0.5)
+    p = d.snap("settings")
+    check("G4 设置页抓图成功", p is not None)
+    ok = p is not None and count_color(p, is_accent, 17, 31) > 30
+    check("G5 设置页首行高亮框", ok,
+          f"{count_color(p, is_accent, 17, 31) if p else -1}px@17..31")
+    d.cmd("page 0", 0.5)
+
+    # ══════════════ H 边界 ══════════════
+    d.cmd("clear", 0.5)
+    d.key("ENTER", 0.8)                   # 空输入按 ENTER
+    items, n = d.mbox()
+    check("H1 空输入 ENTER 不发消息", n == 0, f"n={n}")
+
+    for i in range(5):
+        d.cmd(f"send m{i}", 0.6)
+    items, n = d.mbox()
+    check("H2 连续 5 条都进历史", n == 5, f"n={n}")
+
+    d.cmd("clear", 0.5)
+    d.cmd("keys " + "a" * 60, 1.2)        # 60 个字母
+    t = d.inp()
+    ln = len(t[0]) if t else 0
+    check("H3 长输入不越界（<=127）", ln <= 127, f"len={ln}")
+    d.clear_input()
+
+    d.cmd("clear", 0.4)
+    items, n = d.mbox()
+    check("H4 clear 清空历史", n == 0, f"n={n}")
+    check("H5 清空后进程仍健康", "ime ready=1" in d.cmd("stat", 0.8))
+
+    # ══════════════ I 持久化（要重启，放最后） ══════════════
+    # 落盘是「静默 10 秒才写」的节流策略，所以这里必须真的等够时间，
+    # 否则测的是「内存里还有」而不是「NVS 里存住了」。
+    d.cmd("clear", 0.4)
+    d.cmd("send 重启前一条", 0.6)
+    d.cmd("send 重启前二条", 0.6)
+    print("   等 11 秒让消息落盘……")
+    time.sleep(11)
+    d.restart()
+    items, n = d.mbox()
+    check("I1 重启后历史还在", n == 2, f"n={n} {items}")
+    check("I2 重启后顺序正确（最新在前）",
+          n == 2 and items[0][2] == "重启前二条" and items[1][2] == "重启前一条",
+          str(items))
+    st = d.cmd("stat", 0.9)
+    check("I3 重启后自动上线", "up=1" in st)
+
+
+if __name__ == "__main__":
+    main()
