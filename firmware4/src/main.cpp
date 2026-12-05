@@ -221,6 +221,10 @@ static void onMessage(uint32_t msgId, uint16_t src, uint8_t kind,
     size_t c = n < sizeof(brief) - 1 ? n : sizeof(brief) - 1;
     memcpy(brief, data, c);
     brief[c] = 0;
+    /* 在聊天页时新消息自己会冒出来，不用提示；
+     * 但在设置页里改配置时收到消息，屏幕上一点动静都没有——
+     * 用户不会知道自己错过了什么。 */
+    if (s_page == 1) toast("收到新消息", cfg::BLUE);
   }
   msgNew(false, src, kind, msgId, brief, strlen(brief), -1);
 }
