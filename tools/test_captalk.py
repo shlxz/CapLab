@@ -206,7 +206,9 @@ def run(d, orig):
     check("A2 词库就绪（ime ready=1）", "ime ready=1" in st)
     mh = re.search(r"free=(\d+)KB", st)
     heap = int(mh.group(1)) if mh else 0
-    check("A3 空闲堆 > 20KB", heap > 20, f"{heap}KB")
+    # 语音缓冲按 3 秒开（不是 4 秒）后余量约 45KB；掉到 35 以下说明
+    # 又有东西偷偷占了内存，先报警再说。
+    check("A3 空闲堆 > 35KB", heap > 35, f"{heap}KB")
     check("A4 默认页面是聊天（page 0 后无候选条）", "page=0" in d.cmd("page 0", 0.4))
 
     # ══════════════ B 键盘注入 ══════════════

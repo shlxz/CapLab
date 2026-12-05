@@ -1354,7 +1354,11 @@ void setup() {
 
   /* 4 秒就够：语音条只用 3 秒（48KB PCM → 24KB μ-law），
    * 再往上要的每一秒都是 16KB 内部 RAM，而没有 PSRAM 可借。 */
-  s_cap = (size_t)kRate * 4;
+  /* 语音缓冲就按 3 秒开（kVoiceSec），别再多给。
+   * 原来开 4 秒是留余量，但上线后堆只剩 30KB，多出来的 16KB 白占着——
+   * 这块板子没有 PSRAM，内部 RAM 每一 KB 都是从别人碗里抢的。
+   * +4 是给消息头留的：PCM 从 s_buf+2（int16 索引）开始写。 */
+  s_cap = (size_t)kRate * kVoiceSec + 4;
   s_buf = (int16_t*)malloc(s_cap * sizeof(int16_t));
   if (!s_buf) {
     s_cap = (size_t)kRate * 2;

@@ -962,12 +962,28 @@ F 语音 / G 抓图 / H 边界 / I 持久化（含真复位重启）/ J 昵称�
 ### 17.7 现状
 
 ```
-stat up=1 id=447F g427 ch1 / free=30KB
+stat up=1 id=447F g555 ch2 / free=46KB
 link tx=.. rx=.. retry=.. dup=.. / ime ready=1 keys=33384
-Flash 1255429 / 3145728 (39.9%)   RAM 101984 / 327680 (31.1%)
+Flash 1255473 / 3145728 (39.9%)   RAM 101984 / 327680 (31.1%)
 ```
 
-上线后比离线少 75KB（WiFi 栈 + 24KB rxbuf + 16KB 队列），运行余量 30KB。
-抓图 `s_rle[24576]` 静态、语音 `s_buf` 4 秒（64KB）都是按这个余量定的，别再往上加。
+上线后比离线少 75KB（WiFi 栈 + 24KB rxbuf + 16KB 队列）。
+语音缓冲按 **3 秒**开（`kRate*kVoiceSec+4`，48KB），原来开 4 秒白占 16KB —— 改完余量从
+30KB 回到 46KB。**+4 不能省**：PCM 从 `s_buf+2`（int16 索引）开始写，正好 3 秒会越界 2 个样本。
+抓图 `s_rle[24576]` 必须是静态的（堆上 malloc 48KB 实测失败），它只在 `snap` 时用，
+发布版也留着——回归脚本的 G 组全靠它。
 
 **还没验**（需要第二台设备）：真双机收发、信道对齐、三机中继、`+1` 在线标记。
+
+### 17.8 出包
+
+`tools/captalk_release.py 0.1.0`：编译 → `captalk-0.1.0-app.bin` → README → magic/大小自检。
+产物 `release/captalk-0.1.0/`，**1.2MB，已按 esptool 0x10000 实测刷入并启动**
+（自动上线、词库就绪、NVS 里的组号/昵称都还在）——发布产物必须按用户的刷写方式验一次，
+不能只信 `pio upload`。
+
+整片 `-full.bin` 暂时不出：它要从 0x0 写、会盖掉 M5Launcher 和分区表，
+还得把词库焊进去，等真要上 M5Burner 时再按 `tools/capchat_release.py` 那套做。
+
+**词库前置条件要写清楚**：中文输入依赖 flash `0x500000` 的拼音词库（与 CapChat 共用）。
+刷过 CapChat 的设备已经有了；没刷过的设备刷完只能打英文，聊天本身完全正常。
