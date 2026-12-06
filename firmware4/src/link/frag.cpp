@@ -20,9 +20,21 @@ bool Link::init(SendFn s, MsgFn m, void* user, uint16_t srcId, uint16_t group,
   group_  = group;
 
   maxMsg_ = maxMsg ? maxMsg : 8192;
+  const size_t oldCap = rxCap_;
   rxCap_  = rxCap ? rxCap : 8192;
 
-  // 重复 init（比如改组号重新 en）必须先把旧缓冲还回去，否则泄漏；
+  /* 容量够就直接复用旧缓冲，不要再 free+malloc。
+   * 内部 RAM 只有 320KB，开机后 s_buf(48K)+s_lastVoice(24K)+canvas(65K)+WiFi 栈
+   * 已经把堆切成几段；反复 fn+0 开关会不停 malloc 24KB 又还给系统，碎片越切越碎——
+   * 实测 off 再 en 明明 free 还有 60KB 却 malloc 失败，toast 一句"内存不足"，
+   * 链路从此起不来，只能拔电池。复用后这条路径完全不碰堆。 */
+  if (rxbuf_ && oldCap >= rxCap_) {
+    tx_.active = false;
+    rx_.active = false;
+    return true;
+  }
+
+  // 真的需要换大小：先还回去，否则泄漏。
   // 更要命的是：malloc 失败时若把 rxbuf_ 覆盖成 null，而接收回调还挂着，
   // 下一帧进来就往地址 0 写 → StoreProhibited 崩溃（实测踩过）。
   free(rxbuf_);

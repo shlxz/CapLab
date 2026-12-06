@@ -77,14 +77,58 @@ static constexpr int kSetItems = 6;
  * 同组多人时没它就分不清谁在说话。只收 ASCII（设置页不做中文输入，
  * 走输入法在设置页里太绕）。 */
 static char s_nick[14]     = "";
-static char s_peerNick[14] = "";
+static char s_peerNick[14] = "";      // 最后一个 BEACON 的昵称，状态栏用
+
+/* 同组可能不止一个人。只记一个昵称时，B 一发消息 A 的昵称就被顶掉，
+ * 气泡头整排跟着改——三个人在群里就是一团乱。
+ * 按 src 存 4 个（轮转覆盖），气泡头按消息自己的 src 查。 */
+static constexpr int kPeerSlots = 4;
+struct PeerName { uint16_t id = 0; char nick[14] = {0}; };
+static PeerName s_peers[kPeerSlots];
+static int      s_peerRot = 0;
+
+static const char* nickOf(uint16_t src) {
+  for (int i = 0; i < kPeerSlots; i++)
+    if (s_peers[i].id == src && s_peers[i].nick[0]) return s_peers[i].nick;
+  return nullptr;
+}
+
+static void rememberPeer(uint16_t src, const char* nick, size_t len) {
+  if (!nick || !len || len > sizeof(s_peers[0].nick) - 1) return;
+  for (int i = 0; i < kPeerSlots; i++) {
+    if (s_peers[i].id == src) {
+      if (!strncmp(s_peers[i].nick, nick, len) && s_peers[i].nick[len] == 0) return;
+      memcpy(s_peers[i].nick, nick, len);
+      s_peers[i].nick[len] = 0;
+      s_dirty = true;
+      return;
+    }
+  }
+  PeerName& p = s_peers[s_peerRot];
+  s_peerRot = (s_peerRot + 1) % kPeerSlots;
+  p.id = src;
+  memcpy(p.nick, nick, len);
+  p.nick[len] = 0;
+  s_dirty = true;
+}
 
 static void drawAll();
-static void toast(const char* s, uint16_t col = cfg::ACCENT);
+static void toast(const char* s, uint16_t col = cfg::ACCENT, uint32_t ms = 1600);
+static bool toastActive();
+static void drawToast(int y);
+static void beep(float hz, uint32_t ms);
+
+/* 新消息提示音开关。放在 NVS（`captalk`/`snd`），默认开。
+ * 不占设置页位置——那页 6 行已经排满了，再加一行就压到提示行。 */
+static bool s_snd = true;
+/* 最后一条收到的语音属于哪条消息：气泡靠它标 ▶（可播）/ 灰点（已被覆盖）。
+ * 只留一条语音是内存决定的（24KB/条，没有 PSRAM），所以必须让用户看得出
+ * 哪条还能听——否则按 ENTER 播了一条完全不相干的语音，像 bug。 */
+static uint32_t s_lastVoiceMsg = 0;
 
 // ================================================================ 消息模型
 static constexpr int kMsgSlots = 10;
-static constexpr int kOutSlots = 8;
+static constexpr int kOutSlots = 16;
 
 enum OutState : uint8_t { OS_PENDING, OS_SENDING, OS_DONE, OS_FAIL };
 
@@ -214,9 +258,11 @@ static void onMessage(uint32_t msgId, uint16_t src, uint8_t kind,
       memcpy(s_lastVoice, data + codec::HDR, ulen);
       s_lastVoiceLen = ulen;
       s_lastVoiceDur = dur;
+      s_lastVoiceMsg = msgId;          // 标记"这条才是能播的那条"
     }
-    snprintf(brief, sizeof brief, "语音 %u.%u秒", dur / 1000, (dur % 1000) / 100);
-    if (s_lastVoiceLen) toast("收到语音 · ENTER 播放", cfg::BLUE);
+    /* 单位用 ASCII：12px 点阵里数字紧跟汉字只隔 1px，「1.0秒」抓图糊成一团 */
+    snprintf(brief, sizeof brief, "语音 %u.%us", dur / 1000, (dur % 1000) / 100);
+    if (s_lastVoiceLen) toast("收到语音 · ENTER 播放", cfg::BLUE, 2600);
   } else {
     size_t c = n < sizeof(brief) - 1 ? n : sizeof(brief) - 1;
     memcpy(brief, data, c);
@@ -224,8 +270,12 @@ static void onMessage(uint32_t msgId, uint16_t src, uint8_t kind,
     /* 在聊天页时新消息自己会冒出来，不用提示；
      * 但在设置页里改配置时收到消息，屏幕上一点动静都没有——
      * 用户不会知道自己错过了什么。 */
-    if (s_page == 1) toast("收到新消息", cfg::BLUE);
+    if (s_page == 1) toast("收到新消息 · DEL 返回", cfg::BLUE, 3000);
   }
+  /* 提示音：把设备放在桌上没看屏幕时，只有声音能通知到。
+   * 自己发的（自环测试）不响——src == s_selfId 就是自己回来的。 */
+  if (src != s_selfId && s_snd && s_vol > 0)
+    beep(kind == proto::K_VOICE ? 880.0f : 1320.0f, 70);
   msgNew(false, src, kind, msgId, brief, strlen(brief), -1);
 }
 
@@ -236,7 +286,15 @@ static void onEspFrame(const uint8_t* d, size_t n) {
     if (f.type == proto::T_BEACON) {
       // 自环时自己发的 BEACON 也会回来，别把自己当对端
       if (f.src != s_selfId) {
+        const bool wasOffline = !s_peerAt || (uint32_t)(millis() - s_peerAt) >= 15000;
         s_peerAt = millis();
+        /* 对端刚出现：把所有失败的草稿 nextTry 清零，立刻补发。
+         * 否则用户收起来等 20 秒才看到"发出去"，还以为没连上。 */
+        if (wasOffline) {
+          for (int i = 0; i < kOutSlots; i++)
+            if (s_out[i].used && s_out[i].state == OS_FAIL) s_out[i].nextTry = 0;
+          s_dirty = true;
+        }
         if (s_peerId != f.src) { s_peerId = f.src; s_dirty = true; }
         if (f.name && f.nameLen) {
           char tmp[sizeof s_peerNick] = {0};
@@ -246,6 +304,7 @@ static void onEspFrame(const uint8_t* d, size_t n) {
             strncpy(s_peerNick, tmp, sizeof s_peerNick - 1);
             s_dirty = true;
           }
+          rememberPeer(f.src, tmp, strlen(tmp));
         }
       }
       return;
@@ -309,9 +368,29 @@ static void protoStop() {
 }
 
 // ---- 发件箱 ----
+/* 还有没有历史气泡指着这个槽（气泡靠 m->out 读发送状态）。
+ * 槽被复用前必须确认为 false，否则老消息会显示新消息的状态图标。 */
+static bool outReferenced(int idx) {
+  for (const Msg& m : s_msgs)
+    if (m.used && m.out == idx) return true;
+  return false;
+}
+
 static int outNew(uint8_t kind, const char* t, size_t n) {
-  for (int i = 0; i < kOutSlots; i++) {
-    if (s_out[i].used) continue;
+  int pick = -1;
+  for (int i = 0; i < kOutSlots && pick < 0; i++)
+    if (!s_out[i].used) pick = i;
+  /* 槽位不回收的话，发满 16 条之后就永远"发件箱满"了——
+   * 这是压力测试灌到第 17 条才炸出来的（单条收发永远看不见）。
+   * 已完成/已失败、且没有气泡指着的槽可以安全复用。 */
+  if (pick < 0) {
+    for (int i = 0; i < kOutSlots && pick < 0; i++)
+      if (s_out[i].used && (s_out[i].state == OS_DONE || s_out[i].state == OS_FAIL)
+          && !outReferenced(i)) pick = i;
+  }
+  if (pick < 0) return -1;
+  {
+    const int i = pick;
     Out& o = s_out[i];
     o = Out{};
     o.used = true;
@@ -323,7 +402,6 @@ static int outNew(uint8_t kind, const char* t, size_t n) {
     o.len = (uint16_t)c;
     return i;
   }
-  return -1;
 }
 
 /* 发件箱泵：一次只发一条（分片层只有一条 tx），失败的 5 秒后重试。
@@ -338,7 +416,10 @@ static void pumpOut(uint32_t now) {
       s_dirty = true;
     } else if (st.txFails > s_prevFail) {
       s_out[s_curOut].state = OS_FAIL;
-      s_out[s_curOut].nextTry = now + 5000;
+      /* 没看到对端时别每 5 秒硬发一次：对方关机/不在范围内的话，
+       * 这是在白烧电 + 刷 txFail。等 BEACON 回来会把 nextTry 清零。 */
+      const bool peerOn = s_peerAt && (uint32_t)(now - s_peerAt) < 15000;
+      s_out[s_curOut].nextTry = now + (peerOn ? 5000 : 20000);
       s_curOut = -1;
       s_dirty = true;
     }
@@ -366,17 +447,22 @@ static void pumpOut(uint32_t now) {
 }
 
 /* 返回 true = 真的进了发件箱。
- * 调用方必须检查：发不出去就不能清输入框，否则用户打的字凭空消失
- * （原来 sendInput 无条件 inClear()，没上线时按 ENTER 就是"字没了 + 闪个 toast"）。 */
+ * 调用方必须检查：没能入队就不能清输入框，否则用户打的字凭空消失
+ * （原来 sendInput 无条件 inClear()，没上线时按 ENTER 就是"字没了 + 闪个 toast"）。
+ *
+ * 离线也照收（存草稿）——这是个随身设备，大部分时候对方不在射频范围内。
+ * 「写完先存着，一见到人就自动发」比「按 ENTER 弹个错误把字退回来」有用得多。
+ * 草稿只在本次开机内有效：s_out 不进 NVS（重启丢草稿，但消息正文在历史里）。 */
 static bool queueText(uint8_t kind, const char* t, size_t n) {
-  if (!enow::up()) { toast("离线 · fn+0 上线", cfg::WARN); return false; }
-  if (!s_peerAt || (uint32_t)(millis() - s_peerAt) >= 15000) {
+  const bool online = enow::up();
+  if (online && (!s_peerAt || (uint32_t)(millis() - s_peerAt) >= 15000)) {
     // 不拦，只是提醒：第一次找对方本来就收不到 BEACON
     toast("没看到对端，先发出去试试", cfg::WARN);
   }
   int i = outNew(kind, t, n);
-  if (i < 0) { toast("发件箱满", cfg::DANGER); return false; }
+  if (i < 0) { toast("发件箱满（16 条）", cfg::DANGER); return false; }
   msgNew(true, s_selfId, kind, 0, t, n, (int8_t)i);
+  if (!online) toast("离线 · 存草稿，上线自动发", cfg::WARN);
   return true;
 }
 
@@ -432,10 +518,20 @@ static char     s_toast[64];
 static uint16_t s_toastCol = cfg::ACCENT;
 static uint32_t s_toastUntil = 0;
 
-static void toast(const char* s, uint16_t col) {
+static bool toastActive() { return millis() < s_toastUntil && s_toast[0]; }
+
+/* 画一条覆盖在指定行上的提示。两个页面共用：
+ * 聊天页画在消息区顶部（贴底会压住刚发出去那条气泡），
+ * 设置页画在底部提示行（那里本来就是"临时说明"，被提示音/收消息占用正合适）。 */
+static void drawToast(int y) {
+  ui::canvas.fillRect(0, y, cfg::W, 19, cfg::SURFACE);
+  ui::cnFit(6, y + 3, cfg::W - 12, s_toastCol, s_toast);
+}
+
+static void toast(const char* s, uint16_t col, uint32_t ms) {
   snprintf(s_toast, sizeof s_toast, "%s", s);
   s_toastCol = col;
-  s_toastUntil = millis() + 1600;
+  s_toastUntil = millis() + ms;
   s_dirty = true;
 }
 
@@ -514,7 +610,11 @@ static void drawSet() {
   const char* hint = s_setEdit == 1 ? "数字键输入 · ENTER 确认"
                    : s_setEdit == 2 ? "字母数字 · ENTER 确认"
                    : "fn+u/d 选择 · ENTER 改 · DEL 返回";
-  ui::cnFit(6, hy, cfg::W - 12, cfg::DIM, hint);
+  /* 设置页原来完全不画 toast —— 在这一页收到消息时屏幕上一点动静都没有，
+   * 而 toast 早就被设成"收到新消息"了（和 CapChat 的 apicfg 漏 commit 同一个坑：
+   * 状态变了但没人画）。底部提示行正好是临时消息该占的位置。 */
+  if (toastActive()) drawToast(cfg::FOOT_Y);
+  else               ui::cnFit(6, hy, cfg::W - 12, cfg::DIM, hint);
 }
 
 // ================================================================ 聊天页
@@ -549,10 +649,11 @@ static void drawChat() {
     const Msg* m = msgAt(k + s_scroll);
     if (!m) break;
 
-    char head[12] = {0};
+    char head[14] = {0};
     if (!m->mine) {
-      if (s_peerNick[0]) snprintf(head, sizeof head, "%s", s_peerNick);
-      else               snprintf(head, sizeof head, "%04X", m->src);
+      const char* nk = nickOf(m->src);
+      if (nk) snprintf(head, sizeof head, "%s", nk);
+      else    snprintf(head, sizeof head, "%04X", m->src);
     }
     const int hw = head[0] ? ui::smallWidth(head) + 5 : 0;
 
@@ -577,6 +678,13 @@ static void drawChat() {
     if (hw) {
       ui::small(tx, y + 3, m->mine ? cfg::INK : cfg::MUTED, head);
       tx += hw;
+    }
+    /* 语音条只留最后一条（24KB），所以必须标出「这条还能不能听」：
+     * ▶ = 就是 s_lastVoice 那条（按 ENTER 会播它）；· = 已被后来的语音覆盖。 */
+    if (m->kind == proto::K_VOICE && !m->mine) {
+      const bool playable = s_lastVoiceLen && m->msgId && m->msgId == s_lastVoiceMsg;
+      ui::small(tx, y + 2, playable ? cfg::OK : cfg::DIM, playable ? ">" : "-");
+      tx += 8;
     }
     ui::textBlock(tx, y + 2, natW - 12 - hw, lines,
                   m->mine ? cfg::INK : cfg::TEXT, m->text);
@@ -622,10 +730,7 @@ static void drawChat() {
    * 原来贴底（FOOT_Y-16）正好压住最新那条气泡，用户刚按完 ENTER 想看一眼
    * 发出去没有，结果被自己的提示条盖了 1.6 秒。顶部盖的是最老的消息，
    * 那时候用户的注意力本来就不在那儿。 */
-  if (millis() < s_toastUntil && s_toast[0]) {
-    ui::canvas.fillRect(0, cfg::BODY_Y, cfg::W, 19, cfg::SURFACE);
-    ui::cnFit(6, cfg::BODY_Y + 3, cfg::W - 12, s_toastCol, s_toast);
-  }
+  if (toastActive()) drawToast(cfg::BODY_Y);
 
   ui::commit();
   s_dirty = false;
@@ -711,7 +816,9 @@ static bool recSeconds(uint32_t sec) {
  *   byte 4..    μ-law 数据（3 秒 = 24000B）
  * PCM 从 int16 索引 2 开始（byte 4），压缩时 dst(1B) 永远落后于 src(2B)，原地安全。 */
 static void recordVoice(uint32_t sec = 0) {
-  if (!enow::up()) { toast("离线 · fn+0 上线", cfg::WARN); return; }
+  /* 语音不能存草稿：24KB 一条，发件箱里放不下第二条。
+   * 文字走 queueText 可以离线写（草稿只占几十字节），语音只能等上线。 */
+  if (!enow::up()) { toast("离线不发语音 · 文字可存草稿", cfg::WARN); return; }
   if (g_link.busy() || s_curOut >= 0) { toast("正在发送，稍等", cfg::WARN); return; }
   if (!s_buf) return;
 
@@ -738,7 +845,7 @@ static void recordVoice(uint32_t sec = 0) {
   s_prefs.putUInt("seq", g_link.nextSeq());
 
   char b[32];
-  snprintf(b, sizeof b, "语音 %u.%u秒", durMs / 1000, (durMs % 1000) / 100);
+  snprintf(b, sizeof b, "语音 %u.%us", durMs / 1000, (durMs % 1000) / 100);
   msgNew(true, s_selfId, proto::K_VOICE, 0, b, strlen(b), -1);
   toast("语音已发", cfg::OK);
   Serial.printf("voice %u 字节 %u 片\n", (unsigned)total,
@@ -1168,6 +1275,9 @@ static void cmdStat() {
   } else {
     Serial.println("peer none（还没收到过 BEACON）");
   }
+  /* toast 状态也报出来：抓图验证受时机影响（snap 前后要 1~2 秒，
+   * 提示可能已经过期），问固件自己是确定的。 */
+  Serial.printf("toast=%s\n", toastActive() ? s_toast : "-");
 }
 
 static void handle(char* line) {
@@ -1212,6 +1322,14 @@ static void handle(char* line) {
     Serial.printf("mbox n=%d\n", cnt);
   } else if (!strcmp(line, "peer")) {
     Serial.println("peer: BEACON 只在串口可见");
+  } else if (!strncmp(line, "snd", 3)) {
+    /* 收到消息的提示音开关（设置页 6 行已满，这里留个口子）。
+     * 放桌上不看屏幕时，只有声音能通知到；反过来开会时也想关掉。 */
+    if (line[3] == ' ') {
+      s_snd = atoi(line + 4) != 0;
+      s_prefs.putUInt("snd", s_snd ? 1 : 0);
+    }
+    Serial.printf("snd=%d\n", (int)s_snd);
   } else if (!strncmp(line, "group", 5)) {
     /* 组号是软件过滤：收得到但组号不对会被丢。信道不一致则连收都收不到，
      * 所以对齐两台设备时先看信道、再看组号。 */
@@ -1321,6 +1439,25 @@ static void handle(char* line) {
   } else if (!strncmp(line, "voice", 5)) {
     uint32_t sec = line[5] ? (uint32_t)atoi(line + 5) : kVoiceSec;
     recordVoice(sec);
+  } else if (!strcmp(line, "vfake")) {
+    /* 没有第二台设备时验证"收到语音"的整条链路：
+     * 造 1 秒 440Hz → μ-law → 调 onMessage(src=对端) →
+     * 气泡出现、带 > 可播标记、ENTER 能放出来。
+     * 自环（self 1）测不了语音：41 片会在接收队列里丢片，永远拼不齐。 */
+    /* 复用 s_buf（录音/播放缓冲，空闲时 48KB），不要另开 8KB 静态数组——
+     * 这块板子每一 KB 都要抠。正在放音时先拒绝，否则会改掉正在播的采样。 */
+    if (!s_buf || M5.Speaker.isPlaying()) { Serial.println("vfake: 忙"); return; }
+    uint8_t* body = (uint8_t*)s_buf;
+    const size_t n = 8000;
+    for (size_t i = 0; i < n; i++)
+      body[codec::HDR + i] = codec::ulawEncode((int16_t)(sinf(i * 2.0f * 3.14159265f * 440.0f / 8000.0f) * 12000));
+    const uint16_t durMs = 1000;
+    body[0] = (uint8_t)(durMs & 0xFF);
+    body[1] = (uint8_t)(durMs >> 8);
+    body[2] = codec::CODEC_ULAW;
+    body[3] = 0;
+    onMessage(0xA1B2C3D4u, 0x1234, proto::K_VOICE, body, codec::HDR + n, nullptr);
+    Serial.println("vfake: 注入一条 1 秒语音");
   } else if (!strcmp(line, "vplay")) {
     playLastVoice();
   } else if (!strncmp(line, "quick", 5)) {
@@ -1427,6 +1564,7 @@ void setup() {
     String nk = s_prefs.getString("nick", "");
     strncpy(s_nick, nk.c_str(), sizeof s_nick - 1);
     s_nick[sizeof s_nick - 1] = 0;
+    s_snd = s_prefs.getUInt("snd", 1) != 0;
   }
   protoStart(s_group, s_chan);
   msgsLoad();          // 必须在 protoStart 之后：selfId 定了才认得自己的消息
@@ -1437,6 +1575,30 @@ void setup() {
 
   toast(imeOk ? "READY" : "READY 无词库", cfg::OK);
   drawAll();
+}
+
+/* 射频自恢复：ESP-NOW 偶尔会卡住（信道被别的东西长期占用、驱动异常），
+ * 表现是 up=1 但每次发送都 txErr —— 界面看着"在线"，实际永远发不出去，
+ * 甚至连对端 BEACON 都收不到。用户没法判断，只能拔电池。
+ * 30 秒采样一次：失败暴涨且一直没对端 → 重开射频，最多连做 3 次
+ * （避免对方真关机时无限重启）。 */
+static void radioWatchdog(uint32_t now) {
+  static uint32_t lastAt = 0, lastFail = 0;
+  static int restarts = 0;
+  if ((uint32_t)(now - lastAt) < 30000) return;
+  auto e = enow::stats();
+  const uint32_t fail = e.txFail + e.txErr;
+  const uint32_t add  = fail - lastFail;
+  lastFail = fail;
+  lastAt   = now;
+
+  if (add < 40) { restarts = 0; return; }       // 正常波动，别动
+  if (s_peerAt && (uint32_t)(now - s_peerAt) < 60000) { restarts = 0; return; }
+  if (restarts >= 3) return;                    // 连着重启都没用，先停手
+
+  ++restarts;
+  Serial.printf("radio 自恢复 #%d (fail+%u)\n", restarts, (unsigned)add);
+  protoStart(s_group, s_chan);
 }
 
 void loop() {
@@ -1451,6 +1613,7 @@ void loop() {
       s_lastBeacon = millis();
       sendBeacon();
     }
+    radioWatchdog(millis());
   }
 
   // 光标闪 + toast 到期擦除：至少 120ms 重绘一次

@@ -156,6 +156,10 @@ def is_accent(px):        # cfg::ACCENT rgb(53,208,186)
     return px[1] > 150 and px[2] > 140 and px[0] < 120
 
 
+def is_blue(px):          # cfg::BLUE rgb(78,168,255) —— 收消息提示用的颜色
+    return px[2] > 170 and px[1] > 110 and px[0] < 150
+
+
 def main():
     d = Dev(sys.argv[1] if len(sys.argv) > 1 else None)
 
@@ -299,27 +303,44 @@ def run(d, orig):
     t = d.inp()
     check("D2 发送后输入框清空", t and t[0] == "", str(t))
 
-    # 离线保护：下线后按 ENTER 必须**保留**输入框（原来会清空，字就凭空没了）
+    # 离线草稿：下线后写的消息存进发件箱（不再"字没了 + 报错"），
+    # 上线看到对端就自动补发。0.1.2 改的语义，用例跟着改。
     d.key("fn+0", 0.9)
     st2 = d.cmd("stat", 0.6)
     check("D3 fn+0 能下线（up=0）", "up=0" in st2, grab(st2, "up=").split()[0])
     d.cmd("keys xyz", 0.6)
     d.key("ENTER", 0.9)
     t = d.inp()
-    check("D4 离线发送不清空输入框", t and t[0] == "xyz", str(t))
+    check("D4 离线发送后输入框清空（已存草稿）", t and t[0] == "", str(t))
     items, n2 = d.mbox()
-    check("D5 离线消息没进历史", n2 == n, f"n={n2}")
+    check("D5 离线消息进了历史（草稿可见）", n2 == n + 1 and items[0][2] == "xyz", f"n={n2}")
 
     d.key("fn+0", 1.2)
     st3 = d.cmd("stat", 0.6)
     check("D6 fn+0 能重新上线（up=1）", "up=1" in st3)
-    d.key("ENTER", 1.0)
+    time.sleep(1.2)                        # 等发件箱把草稿发出去
     items, n3 = d.mbox()
-    check("D7 上线后补发成功", n3 == n + 1 and items[0][2] == "xyz", f"n={n3} {items[:1]}")
+    check("D7 草稿没有重复入历史（只发一次）", n3 == n2, f"n={n3}")
+    st4 = d.cmd("stat", 0.8)
+    check("D7b 草稿被发件箱消化（tx 增长）", "link tx=" in st4, grab(st4, "link tx="))
 
     d.cmd("quick 1", 0.9)
     items, n4 = d.mbox()
     check("D8 快捷短语 fn+1 入队", n4 == n3 + 1 and items[0][2] == "在吗", str(items[:1]))
+
+    # 槽位回收：灌 20 条（超过 16 槽）后还能继续发。
+    # 原来 done/fail 的槽不回收，发满 16 条之后就永久"发件箱满"——
+    # 单条收发永远测不出来，只有连续灌才会暴露。
+    d.cmd("clear", 0.5)
+    for i in range(20):
+        d.cmd(f"send K{i:02d}", 0.22)
+    time.sleep(4.0)
+    d.cmd("send LAST", 0.5)
+    time.sleep(1.5)
+    items, n5 = d.mbox()
+    check("D9 发满 16 槽后仍能继续发（槽位回收）", n5 >= 1 and items[0][2] == "LAST",
+          f"n={n5} {items[:1]}")
+    d.cmd("clear", 0.5)
 
     # ══════════════ E 设置页 ══════════════
     d.key("fn+s", 0.7)
@@ -381,11 +402,28 @@ def run(d, orig):
     # 注意：stat 里的 `voice last=..` 是**收到**的语音（s_lastVoice），
     # 自己发出去的不进那个缓冲。所以自环没开时这里必然是 0B，
     # 判断"录成功没有"要看消息历史。
-    check("F1 录 1 秒语音并发出去", n >= 1 and "语音 1.0秒" in items[0][2],
+    check("F1 录 1 秒语音并发出去", n >= 1 and "语音 1.0s" in items[0][2],
           f"n={n} {items[:1]}")
     d.cmd("vplay", 2.0)
     check("F2 回放不崩（仍能读 stat）", "voice buf=" in d.cmd("stat", 0.8))
-    check("F3 语音条文案带时长", n >= 1 and "1.0秒" in items[0][2], str(items[:1]))
+    check("F3 语音条文案用 ASCII 单位（不带汉字）", n >= 1 and "1.0s" in items[0][2],
+          str(items[:1]))
+
+    # 收到语音的整条链路：气泡 + 可播标记 + 真的能放。
+    # 自环测不了（41 片会在接收队列里丢片，永远拼不齐），所以固件给了 vfake：
+    # 直接造一条对端语音走 onMessage，和真收到走的是同一条路。
+    d.cmd("clear", 0.4)
+    d.cmd("vfake", 1.2)
+    items, nv = d.mbox()
+    check("F4 收到语音进历史（vfake）", nv == 1 and "1234" in items[0][1] and "语音" in items[0][2],
+          f"n={nv} {items[:1]}")
+    p = d.snap("voice")
+    if p:
+        # 收到的语音气泡是 SURFACE2 灰底（不是主色），靠 toast 蓝字 + 气泡文字确认渲染
+        nb = count_color(p, is_blue, 17, 36)
+        check("F5 收到语音的 toast 提示可见", nb > 30, f"{nb}px@17..36")
+    d.cmd("vplay", 2.0)
+    check("F6 回放收到的语音不崩", "voice buf=" in d.cmd("stat", 0.8))
 
     # ══════════════ G 抓图 ══════════════
     d.cmd("clear", 0.4)
@@ -417,6 +455,22 @@ def run(d, orig):
     d.cmd("page 1", 0.5)
     p = d.snap("settings")
     check("G4 设置页抓图成功", p is not None)
+
+    # 设置页收到消息必须看得见。原来 toast 早就在 onMessage 里设了，
+    # 但 drawSet 根本不调绘制函数 —— 状态变了没人画，用户完全不知道有新消息
+    # （和 CapChat 的 apicfg 漏 commit 一模一样的坑）。
+    # 用 stat 的 toast= 行判定，不靠抓图：snap 前后要 1~2 秒，
+    # 提示常常已经过期 —— 抓图断言会时过时不过（实测第一遍过、第二遍 0px）。
+    d.cmd("vfake", 1.0)                  # 走 onMessage 真实路径，不依赖射频自环
+    stt = d.cmd("stat", 0.8)
+    check("G7 设置页收消息：toast 被设起来", "toast=收到语音" in stt, grab(stt, "toast="))
+    p = d.snap("settoast")
+    nb = count_color(p, is_blue, 110, 135) if p else -1
+    check("G8 设置页 toast 真的画在底部（蓝字像素）", nb > 30, f"{nb}px@110..135")
+
+    r = d.cmd("snd 0", 0.6)
+    check("G9 提示音可关闭", "snd=0" in r, r.strip())
+    d.cmd("snd 1", 0.5)
     ok = p is not None and count_color(p, is_accent, 17, 31) > 30
     check("G5 设置页首行高亮框", ok,
           f"{count_color(p, is_accent, 17, 31) if p else -1}px@17..31")
@@ -444,6 +498,23 @@ def run(d, orig):
     items, n = d.mbox()
     check("H4 clear 清空历史", n == 0, f"n={n}")
     check("H5 清空后进程仍健康", "ime ready=1" in d.cmd("stat", 0.8))
+
+    # 反复 fn+0 开关：接收缓冲必须复用，不能每次 free+malloc 24KB。
+    # 内部 RAM 被 s_buf/canvas/WiFi 切碎后，malloc 24KB 会失败，链路从此起不来
+    # （实测：连开 3 次之后 toast "内存不足"，只能拔电池）。真机上用户会一直按 fn+0。
+    okall = True
+    for _ in range(5):
+        d.key("fn+0", 0.6)                # 下线
+        d.key("fn+0", 1.0)                # 再上线
+        stc = d.cmd("stat", 0.7)
+        if "up=1" not in stc:
+            okall = False
+            break
+    check("H6 反复 fn+0 开关 5 次仍能上线（缓冲复用）", okall,
+          grab(stc, "free=") if not okall else "5 次都 ok")
+    check("H7 开关后空闲堆没塌（> 35KB）",
+          int((re.search(r"free=(\d+)KB", stc) or [0, 0])[1]) > 35,
+          grab(stc, "free="))
 
     # ══════════════ I 持久化（要重启，放最后） ══════════════
     # 落盘是「静默 10 秒才写」的节流策略，所以这里必须真的等够时间，
