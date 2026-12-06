@@ -25,8 +25,19 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dev
 
 
+def poll(s, c, wait=0.8, tries=2):
+    """只读命令补发一次。USB CDC 偶尔把整条命令/响应吞掉 —— 直接判定会变成
+    "偶尔红一下"，而人会习惯性忽略红灯。disp/mbox/stat 重发只是多读一次，
+    不改任何状态，所以可以放心补。"""
+    for _ in range(tries):
+        t = dev.send(s, c, wait)
+        if t.strip():
+            return t
+    return ""
+
+
 def stat_of(s):
-    t = dev.send(s, "stat", 0.8)
+    t = poll(s, "stat")
     m = re.search(r"free=(\d+)KB", t)
     tx = re.search(r"link tx=(\d+)/(\d+) rx=(\d+) retry=(\d+) dup=(\d+)", t)
     return dict(
@@ -113,15 +124,15 @@ def main():
         check("自环收得到（rx 有明显增长）", end["rx"] - base["rx"] > a.n // 2,
               f"+{end['rx'] - base['rx']}")
 
-        dp = dev.send(ser, "disp", 0.7)
+        dp = poll(ser, "disp", 0.7)
         check("显示仍 240x135", "w=240 h=135" in dp and "OK" in dp, dp.strip())
-        mb = dev.send(ser, "mbox", 0.8)
+        mb = poll(ser, "mbox", 0.8)
         check("历史仍可读", "mbox n=" in mb, [l for l in mb.splitlines() if "mbox" in l])
 
         dev.send(ser, "self 0", 0.5)
         if not a.keep:
             dev.send(ser, "clear", 0.6)
-            check("清理后可继续工作", "up=1" in dev.send(ser, "stat", 0.8))
+            check("清理后可继续工作", "up=1" in poll(ser, "stat"))
     finally:
         try:
             dev.send(ser, "self 0", 0.3)

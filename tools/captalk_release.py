@@ -160,6 +160,7 @@ python tools/link2.py COM7 COM8
 
 - **离线也能写**：没上线时按 ENTER 不算失败，消息存进发件箱（最多 16 条）当草稿，
   上线看到对方就自动补发。气泡左边的点表示状态：`.` 待发 / `o` 发送中 / `!` 失败。
+- **屏幕上会教你怎么用**：历史为空时直接列出三个入口（打字 → ENTER / fn+ENTER 语音 / fn+r 扫信道），离线时最后一行变成「fn+0 上线就能发」。不用翻 README。
 - **提示音**：收到消息会响一声（语音低一点、文字高一点）。串口 `snd 0` 关掉，
   NVS 记住，重启仍然关着。
 - **语音只留最后一条**（24KB/条，这块板子没有 PSRAM）。气泡里 `>` 表示这条还能放，
@@ -171,7 +172,8 @@ python tools/link2.py COM7 COM8
 
 | 命令 | 作用 |
 |---|---|
-| `stat` | 状态一览（含 `peer id/nick/ago`、`toast=`） |
+| `stat` | 状态一览（含 `peer id/nick/ago`、`toast=`、`scan=`） |
+| `ver` | 固件版本（验收脚本靠它确认烧的是不是这一版） |
 | `disp` | 真实逻辑分辨率，必须 `w=240 h=135 ... OK` |
 | `mbox` | 历史消息（从最新往回） |
 | `send <文本>` / `big <n>` | 发一条 / 发 n 字节大消息 |
@@ -182,7 +184,8 @@ python tools/link2.py COM7 COM8
 | `self 1` | 自环（自己的帧塞回接收队列），单机测收发 |
 | `snap` | 抓帧缓冲（配合 `tools/dev.py snap`） |
 
-验收：`tools/test_captalk.py`（64 项）、`tools/stress_captalk.py`（灌 40~120 条）。
+验收：`tools/test_captalk.py`（**73 项**）、`tools/stress_captalk.py`（灌 40~120 条）。
+回归脚本每一项都是确定性的：只读命令在 USB CDC 吞命令时会补发，状态判断走 `stat` 字段而不是抓图里会过期的提示条。
 """
     with open(os.path.join(out_dir, "README.md"), "w", encoding="utf-8",
               newline="\n") as f:

@@ -1,7 +1,7 @@
 """CapTalk 独立验收：全程走串口 + 抓图，不靠肉眼，每项给 PASS/FAIL。
 
 覆盖：
-  A 基础     开机自动上线、词库就绪、堆、默认页面
+  A 基础     固件版本、开机自动上线、词库就绪、堆、默认页面
   B 键盘     串口注入按键（与真键盘同一条 applyKeys 路径）
   C 输入法   组拼音、候选、上屏、翻页、中英切换
   D 消息     入队、发件箱、离线保护、快捷短语、超长分片
@@ -27,6 +27,9 @@ import dev  # noqa: E402
 
 SHOT = os.path.join(os.environ.get("TEMP", "."), "captalk_accept")
 os.makedirs(SHOT, exist_ok=True)
+
+# 源码里的版本号，用来卡「设备上跑的是不是这一版」（见 A0）
+CFG_H = os.path.join(os.path.dirname(HERE), "firmware4", "src", "cfg.h")
 
 RESULTS = []
 
@@ -58,11 +61,27 @@ class Dev:
         except Exception:
             pass
 
-    def cmd(self, c, wait=0.7):
+    # 只读/幂等命令：整条命令没进设备（不是输出被吞）时可以安全重发。
+    # key 类**不能**重发 —— 多按一次会改状态（记忆里踩过）。
+    _SAFE = {"stat", "cfg", "disp", "mbox", "in", "page", "ime", "tw",
+             "last", "peer", "snd", "nick", "group", "chan", "tmsg", "tclr",
+             "ver", "bfake"}
+
+    def cmd(self, c, wait=0.7, tries=0):
         self.flush()
-        r = dev.send(self.ser, c, wait)
-        if not r.strip():          # USB CDC 偶尔把整段输出吞掉，补读
-            r = self.drain("", 1.5)
+        name = c.split()[0]
+        # 只读命令可以补发（重发只多读一次，不改状态）；按键/设置类绝不能补发，
+        # 重发一次 `key 1` 等于多按一次键。曾出现过连续几次整段被 CDC 吞掉，
+        # 只补发一次不够，所以这里按「非空才停」循环。
+        n = tries or (4 if name in self._SAFE else 1)
+        r = ""
+        for _ in range(n):
+            r = dev.send(self.ser, c, wait)
+            if not r.strip():          # USB CDC 偶尔把整段输出吞掉，补读
+                r = self.drain("", 1.2)
+            if r.strip():
+                break
+            self.flush()
         return r
 
     def expect(self, c, token, timeout=4.0):
@@ -71,6 +90,8 @@ class Dev:
         r = self.cmd(c)
         if token not in r:
             r += self.drain(token, timeout)
+        if token not in r and c.split()[0] in self._SAFE:
+            r += self.cmd(c, tries=2)
         return r
 
     def drain(self, key="", timeout=6.0):
@@ -205,6 +226,13 @@ def main():
 
 def run(d, orig):
     # ══════════════ A 基础 ══════════════
+    # A0 必须排第一：这个项目真的踩过「烧错偏移 → esptool 报 Hash verified
+    # 但设备跑的还是上一版」，那种情况下所有用例都可能绿得毫不相关。
+    m = re.search(r'FW_VERSION = "([^"]+)"', open(CFG_H, encoding="utf-8").read())
+    want = m.group(1) if m else "?"
+    r = d.cmd("ver", 0.5)
+    check("A0 烧的是当前源码版本", f"ver={want}" in r, f"{r.strip()} / 源码 {want}")
+
     st = d.expect("stat", "voice buf=", 4.0)
     check("A1 开机自动上线（up=1）", "up=1" in st, grab(st, "up=").split()[0])
     check("A2 词库就绪（ime ready=1）", "ime ready=1" in st)
@@ -490,6 +518,11 @@ def run(d, orig):
         d.cmd("vfake", 1.0)
     stt = d.cmd("stat", 0.8) or d.cmd("stat", 0.8)   # CDC 偶尔吞首条
     check("G7 设置页收消息：toast 被设起来", "toast=收到语音" in stt, grab(stt, "toast="))
+
+    # G8 只验「这一页会不会把 toast 画出来」。用 tmsg（6 秒有效）单独重新
+    # 起一条提示再抓图 —— 拿 vfake 那条 2.6 秒的断言过：抓图要先发命令再
+    # 收 1~2 秒，第二遍跑常常已经过期，变成 0px 假失败。
+    d.cmd("tmsg TOAST-TEST", 0.4)
     p = d.snap("settoast")
     nb = count_color(p, is_blue, 110, 135) if p else -1
     check("G8 设置页 toast 真的画在底部（蓝字像素）", nb > 30, f"{nb}px@110..135")
@@ -500,6 +533,7 @@ def run(d, orig):
     ok = p is not None and count_color(p, is_accent, 17, 31) > 30
     check("G5 设置页首行高亮框", ok,
           f"{count_color(p, is_accent, 17, 31) if p else -1}px@17..31")
+    d.cmd("tclr", 0.4)                    # 收掉 tmsg 留下的浮层
     d.cmd("page 0", 0.5)
 
     # ══════════════ K 未读与滚动 ══════════════
@@ -542,7 +576,7 @@ def run(d, orig):
     d.cmd("clear", 0.4)
     items, n = d.mbox()
     check("H4 clear 清空历史", n == 0, f"n={n}")
-    check("H5 清空后进程仍健康", "ime ready=1" in d.cmd("stat", 0.8))
+    check("H5 清空后进程仍健康", "ime ready=1" in d.expect("stat", "ime ready=1", 3.0))
 
     # 反复 fn+0 开关：接收缓冲必须复用，不能每次 free+malloc 24KB。
     # 内部 RAM 被 s_buf/canvas/WiFi 切碎后，malloc 24KB 会失败，链路从此起不来
@@ -564,12 +598,19 @@ def run(d, orig):
     # 扫信道：两台信道不一样时物理上收不到帧，这是最难查的故障。
     # 单机没人应答，所以验「能进扫描、再按一次能取消、且回到原信道」。
     ch_before = re.search(r"chan=(\d+)", d.cmd("cfg", 0.7)).group(1)
+    # 用 stat 的 scan= 判断，不靠 toast：每站换一次提示、窗口只有 900ms，
+    # 抓在两次刷新之间就是 "-"，H9 曾因此偶发红（实测第三轮）。
     d.key("fn+r", 0.8)
     sts = d.cmd("stat", 0.6) or d.cmd("stat", 0.6)
-    check("H8 fn+r 进入扫信道", "扫信道" in sts, grab(sts, "toast="))
+    scan_on = re.search(r"scan=(\d+)", sts)
+    check("H8 fn+r 进入扫信道", bool(scan_on) and scan_on.group(1) != "0",
+          f"scan={scan_on.group(1) if scan_on else '?'} toast={grab(sts, 'toast=')}")
     d.key("fn+r", 1.0)                    # 再按一次 = 取消
     sts2 = d.cmd("stat", 0.6) or d.cmd("stat", 0.6)
-    check("H9 再按一次取消扫描", "取消" in sts2 and "up=1" in sts2, grab(sts2, "toast="))
+    scan_off = re.search(r"scan=(\d+)", sts2)
+    check("H9 再按一次取消扫描",
+          bool(scan_off) and scan_off.group(1) == "0" and "up=1" in sts2,
+          f"scan={scan_off.group(1) if scan_off else '?'} toast={grab(sts2, 'toast=')}")
     ch_after = re.search(r"chan=(\d+)", d.cmd("cfg", 0.7)).group(1)
     check("H10 取消后仍停在原信道", ch_before == ch_after, f"{ch_before}->{ch_after}")
 

@@ -668,7 +668,7 @@ static void drawChat() {
              (unsigned)s_chan);
     dot = g_link.busy() ? 1 : 2;
   } else {
-    snprintf(left, sizeof left, "离线 · fn+0");
+    snprintf(left, sizeof left, "离线 g%u ch%u", (unsigned)s_group, (unsigned)s_chan);
     dot = 0;
   }
   char mid[16] = "";
@@ -689,6 +689,27 @@ static void drawChat() {
   int y = ime::hasBuf()      ? cfg::FOOT_Y - 22
         : (s_newBelow > 0)   ? cfg::FOOT_Y - 18
                              : cfg::FOOT_Y - 2;
+  /* 空状态：屏幕上只有一个输入框时，用户根本不知道这机器能干什么。
+   * 三条最关键的入口直接写出来（README 在口袋里，设备上才是现场）。 */
+  if (!msgAt(0)) {
+    /* 注意不能加 static：static 局部变量只在第一次初始化，
+     * 第四行那句「对不上？fn+r / fn+0 上线」会永远停在首次进页面时的状态。 */
+    const struct { const char* t; uint16_t c; int dy; } kEmpty[] = {
+      /* 一行只讲一件事：挤在一行里最右边会顶到屏幕边缘，
+       * 而且"找对端"是排错用的，单独一行更容易被记住。
+       * 最后一行动态：离线时提 fn+r 是废话（扫描要求先上线）。 */
+      { "还没有消息",                       cfg::DIM,    8 },
+      { "打字 → ENTER 发送",                 cfg::MUTED, 30 },
+      { "fn+ENTER 语音 · fn+s 设置",         cfg::DIM,  50 },
+      { enow::up() ? "对不上？fn+r 扫信道" : "fn+0 上线就能发",
+                                            cfg::DIM,  70 },
+    };
+    for (auto& e : kEmpty) {
+      const int w = ui::cnWidth(e.t);
+      ui::cn((cfg::W - w) / 2, cfg::BODY_Y + e.dy, e.c, e.t);     // 居中
+    }
+  }
+
   for (int k = 0; k < kMsgSlots; k++) {
     const Msg* m = msgAt(k + s_scroll);
     if (!m) break;
@@ -985,7 +1006,7 @@ static void beep(float hz, uint32_t ms) {
  * 对端收到会立刻回一个（见 onEspFrame），所以每站 1.2 秒就够。 */
 static void startScan() {
   if (!enow::up()) { toast("先上线再扫", cfg::WARN); return; }
-  if (s_scanCh) { s_scanCh = 0; enow::setChannel(s_chan); toast("取消扫描", cfg::WARN); return; }
+  if (s_scanCh) { s_scanCh = 0; enow::setChannel(s_chan); toast("取消扫描", cfg::WARN); Serial.println("scan cancel"); return; }
   s_scanPeerMark  = s_peerAt;
   s_scanOtherMark = s_otherAt;
   s_scanCh = 1;
@@ -1400,6 +1421,10 @@ static void cmdStat() {
     Serial.printf("other g%u ago=%ums\n", (unsigned)s_otherGroup,
                   (unsigned)(millis() - s_otherAt));
   Serial.printf("toast=%s\n", toastActive() ? s_toast : "-");
+  /* 扫描是否在进行中：只靠 toast 判断会和 900ms 的提示窗口赛跑
+   * （每站换一次提示，中间那一下可能刚好过期），验收脚本会偶发红。
+   * 0 = 没在扫，其余 = 当前停在的信道。 */
+  Serial.printf("scan=%u\n", (unsigned)s_scanCh);
 }
 
 static void handle(char* line) {
@@ -1484,6 +1509,11 @@ static void handle(char* line) {
                   d.width(), d.height(), (int)d.getRotation(), (int)d.getBoard(),
                   cfg::W, cfg::H,
                   (d.width() == cfg::W && d.height() == cfg::H) ? "OK" : "MISMATCH");
+  } else if (!strcmp(line, "ver")) {
+    /* 固件版本。验收脚本拿它和 cfg.h 对比 —— 这个项目真的发生过
+     * "烧到了旧偏移、esptool 照样报 Hash verified、设备跑的还是上一版固件"，
+     * 光看测试全绿分不出是新版还是老版。 */
+    Serial.printf("ver=%s\n", cfg::FW_VERSION);
   } else if (!strcmp(line, "ime")) {
     ime::diag();
   } else if (!strncmp(line, "keys ", 5)) {
@@ -1592,6 +1622,22 @@ static void handle(char* line) {
     body[3] = 0;
     onMessage(0xA1B2C3D4u, 0x1234, proto::K_VOICE, body, codec::HDR + n, nullptr);
     Serial.println("vfake: 注入一条 1 秒语音");
+  } else if (!strncmp(line, "tmsg", 4)) {
+    /* 提示条自检：给一段文本 + 6 秒有效期。
+     * 为什么需要它：抓图要先发命令再收回 1~2 秒，之后还得再查一次 stat，
+     * 而真实事件的提示只有 2.6 秒 —— 拿它断言「toast 有没有被画出来」
+     * 会时过时不过（实测第一遍过、第二遍 0px）。回归脚本不能有偶发红，
+     * 所以把「事件设了 toast」（由 vfake + stat 验）和「页面把 toast 画出来」
+     * （由本命令 + 抓图验）拆成两条各自确定的断言。 */
+    toast(line[4] ? line + 5 : "TOAST", cfg::BLUE, 6000);
+    Serial.printf("toast=%s\n", s_toast);
+  } else if (!strcmp(line, "tclr")) {
+    /* 手动收掉提示条：抓图用例之间不能留着一条 6 秒的浮层，
+     * 否则后面测气泡/新消息条的像素断言会被上面那层盖住。 */
+    s_toast[0] = 0;
+    s_toastUntil = 0;
+    s_dirty = true;
+    Serial.println("toast cleared");
   } else if (!strcmp(line, "vplay")) {
     playLastVoice();
   } else if (!strncmp(line, "quick", 5)) {
