@@ -37,6 +37,11 @@ void inject(const uint8_t* d, size_t n);
 
 uint16_t selfId();           // MAC 后两字节，首次 begin 后有效
 uint8_t  channel();
+
+/* 只换信道，不重新初始化 ESP-NOW（扫信道找对端用）。
+ * 注意必须同时改 peer 里的 channel：esp_now 的 peer 记录会记住信道，
+ * 只调 esp_wifi_set_channel 的话广播还发在旧信道上，收也收不到。 */
+bool setChannel(uint8_t ch);
 float    txKbps();           // 粗估：已发字节 / 秒
 
 struct Stats {

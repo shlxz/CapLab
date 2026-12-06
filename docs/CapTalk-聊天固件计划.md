@@ -1190,3 +1190,104 @@ Flash 1263120 字节 / RAM 103480 (31.6%)
 
 发布版 `release/captalk-0.1.2/`（1.2MB），按 esptool 0x10000 实测刷入后
 64 项回归 + 40 条压力测试全过。
+
+## 20. 0.1.3：让「通不上」变得可诊断（2026-12-06）
+
+前面把固件本身修稳了，但还有一个用户完全没法自救的场景没解决：
+
+> **两台设备明明都在，就是不通。**
+
+ESP-NOW 是裸 802.11 广播。两台不在同一信道时，**连帧都收不到**，
+日志里只有一个 `enow rx=0` 一直不动。用户能做的最多是把两台都重启，
+然后继续不通。这是整机最难查、也最容易放弃的一类故障。
+
+### 20.1 fn+r：扫信道找对端
+
+按一下 `fn+r`：设备依次停在 ch1..13，每站主动发一个 BEACON，
+停 1.2 秒。对端收到会**立刻回一个**（原来只能等满 5 秒周期，扫 13 个信道要 70 秒，
+现在 16 秒）。找到就自动切到那个信道；再按一次取消。
+
+关键实现：`enow::setChannel(ch)` 不能只调 `esp_wifi_set_channel`——
+
+```cpp
+esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
+esp_now_del_peer(kBroadcast);        // peer 记录会记住信道
+p.channel = ch;  esp_now_add_peer(&p);
+```
+
+只改 wifi 信道不改 peer，广播还会发在旧信道上，**扫了等于没扫**。
+
+### 20.2 BEACON 不再按组号过滤
+
+原来 `onEspFrame` 第一句就是 `if (f.group == s_group)`。
+这意味着：两台一个 `g427` 一个 `g555` 时，**连"对方存在"这件事都看不到**。
+
+BEACON 是发现协议，必须跨组可见。改成：
+
+- 同组 BEACON → 当作对端（更新 peer / 昵称 / 草稿补发）
+- 别组 BEACON → 不当作对端，但记下 `s_otherGroup` / `s_otherAt`
+- 扫描命中别组时明确告诉用户：
+
+```
+ch5 有设备在 g555 · 组号不同
+```
+
+这比「发不出去」有信息量得多——用户马上知道该改组号，而不是怀疑设备坏了。
+
+### 20.3 一个把扫描直接搞失效的 bug
+
+扫描的命中判断最初写成：
+
+```cpp
+s_scanMark = s_peerAt;
+if (s_otherAt > s_scanMark) s_scanMark = s_otherAt;   // 混成一个基准
+...
+if (s_peerAt != s_scanMark) 命中
+```
+
+`s_peerAt` 和 `s_otherAt` 是**两个不同的时间戳**。当 `peer=0`、`other=很大的绝对毫秒数` 时，
+`0 != 大数` 恒成立 → 一按 `fn+r` 立刻"找到对端 ch1 已切换"，
+扫描根本没开始。而且这个误判在 stat 上表现为 `peer none` + toast 自相矛盾，
+排查时非常迷惑。
+
+修法是最朴素的那种：**两个基准分开存**（`s_scanPeerMark` / `s_scanOtherMark`），
+各自比 `!=`。教训是「把两个不同域的值混进一个变量做比较」迟早出事。
+
+### 20.4 单机怎么验「发现」和「别组」
+
+`bfake [组号]`：注入一个伪造 BEACON（src 固定 0x1234），组号可指定。
+
+```
+bfake 555   →  stat: other g555 ago=900ms      （识别了，但不当作对端）
+bfake 427   →  stat: peer id=1234 nick=BFK ago=900ms online
+```
+
+于是「同组会发现 / 别组能识别 / 昵称能记住」这三条都能在没有第二台时断言。
+回归里 J3~J5 就是它们。
+
+**顺带踩的坑**：`bfake` 造出一个在线对端后，后面的扫信道用例一进 ch1 就直接命中
+（因为 `s_peerAt` 有值）。测试之间会互相污染。修法是 bfake 之后 `fn+0` 开关一次——
+`protoStop()` 会把 `s_peerAt` 清零，这是唯一的重置口子。
+
+### 20.5 验收
+
+```
+tools/test_captalk.py        70/70    A基础 B键盘 C输入法 D消息 E设置页
+                                    F语音 G抓图 H边界 I持久化 J昵称+发现
+tools/stress_captalk.py      8/8      灌 40 条
+```
+
+新增用例：H8~H10（进扫描 / 取消 / 回原信道）、J3~J5（别组识别 / 同组发现 / 昵称）。
+
+### 20.6 现状
+
+```
+stat up=1 id=447F g427 ch1 / free=47KB
+peer id=1234 nick=BFK ago=900ms online      ← 对端可见性
+other g556 ago=...                          ← 别组设备的痕迹（只在有才打）
+toast=扫信道 3/13                            ← 提示状态（确定性断言用）
+disp  w=240 h=135 rot=0 board=24 want=240x135 OK
+Flash 1264704 字节 / RAM 103488 (31.6%)
+```
+
+`release/captalk-0.1.3/`，esptool 0x10000 实测刷入，70 项回归 + 40 条压力测试全过。

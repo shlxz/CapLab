@@ -92,6 +92,20 @@ bool begin(uint8_t channel) {
   return true;
 }
 
+bool setChannel(uint8_t ch) {
+  if (!s_up || ch < 1 || ch > 13) return false;
+  if (esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE) != ESP_OK) return false;
+  s_ch = ch;
+  esp_now_del_peer(kBroadcast);
+  esp_now_peer_info_t p;
+  memset(&p, 0, sizeof p);
+  memcpy(p.peer_addr, kBroadcast, 6);
+  p.channel = ch;
+  p.encrypt = false;
+  p.ifidx   = WIFI_IF_STA;
+  return esp_now_add_peer(&p) == ESP_OK;
+}
+
 void end() {
   if (!s_up) return;
   esp_now_deinit();

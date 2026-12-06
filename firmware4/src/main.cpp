@@ -61,6 +61,18 @@ static uint16_t s_lastVoiceDur = 0;
  * 15 秒没收到就当离线——BEACON 每 5 秒一次，三次没到基本就是走开了。
  * 没有这个的话，发消息要傻等 3~5 轮重传（约 1.5 秒）才肯报失败。 */
 static uint32_t s_peerAt = 0;
+/* 扫信道找对端：0 = 没在扫，1..13 = 当前停在哪个信道 */
+static uint8_t  s_scanCh = 0;
+static uint32_t s_scanAt = 0;
+/* 两个基准必须分开存：s_peerAt 和 s_otherAt 是两个不同的时间戳，
+ * 先把它们混成一个 mark 再比 != ，会在 peer=0、other=大值 时立刻误判"命中"。 */
+static uint32_t s_scanPeerMark = 0;
+static uint32_t s_scanOtherMark = 0;
+/* BEACON 是"发现"用的，不能按组号过滤：两台一个 g427 一个 g555 时，
+ * 如果连 BEACON 都按组号丢掉，用户就永远看不到对方的任何迹象，
+ * 只能对着"为什么不通"瞎猜。这里记下别组的对端，扫描时给提示。 */
+static uint16_t s_otherGroup = 0;
+static uint32_t s_otherAt = 0;
 static uint16_t s_peerId = 0;
 static Preferences s_prefs;
 static uint32_t    s_lastBeacon = 0;
@@ -117,6 +129,7 @@ static void toast(const char* s, uint16_t col = cfg::ACCENT, uint32_t ms = 1600)
 static bool toastActive();
 static void drawToast(int y);
 static void beep(float hz, uint32_t ms);
+static void sendBeacon();
 
 /* 新消息提示音开关。放在 NVS（`captalk`/`snd`），默认开。
  * 不占设置页位置——那页 6 行已经排满了，再加一行就压到提示行。 */
@@ -282,12 +295,26 @@ static void onMessage(uint32_t msgId, uint16_t src, uint8_t kind,
 static void onEspFrame(const uint8_t* d, size_t n) {
   proto::Frame f;
   bool ok = proto::parse(d, n, f);
+  if (ok && f.type == proto::T_BEACON) {
+    if (f.src == s_selfId) return;        // 自环时自己的 BEACON 会回来，别把自己当对端
+    if (f.group != s_group) {             // 别组：不当对端，但记下来给提示
+      s_otherGroup = f.group;
+      s_otherAt = millis();
+      return;
+    }
+  }
   if (ok && f.group == s_group) {
     if (f.type == proto::T_BEACON) {
       // 自环时自己发的 BEACON 也会回来，别把自己当对端
       if (f.src != s_selfId) {
         const bool wasOffline = !s_peerAt || (uint32_t)(millis() - s_peerAt) >= 15000;
         s_peerAt = millis();
+        /* 对方在找我（可能在扫信道）：立刻回一个 BEACON，别让他等满 5 秒周期。
+         * 限流 1 秒，避免两台互相回应成风暴。 */
+        if ((uint32_t)(millis() - s_lastBeacon) > 1000) {
+          s_lastBeacon = millis();
+          sendBeacon();
+        }
         /* 对端刚出现：把所有失败的草稿 nextTry 清零，立刻补发。
          * 否则用户收起来等 20 秒才看到"发出去"，还以为没连上。 */
         if (wasOffline) {
@@ -927,6 +954,70 @@ static void beep(float hz, uint32_t ms) {
 }
 
 // ================================================================ 键盘
+/* 扫信道：两台设备的信道不一致时，物理上连帧都收不到，
+ * 日志里只能看到 `enow rx=0` 一直不动——这是最难查的故障。
+ * 按 fn+r 让设备依次停在 ch1..13，每站主动发 BEACON，
+ * 对端收到会立刻回一个（见 onEspFrame），所以每站 1.2 秒就够。 */
+static void startScan() {
+  if (!enow::up()) { toast("先上线再扫", cfg::WARN); return; }
+  if (s_scanCh) { s_scanCh = 0; enow::setChannel(s_chan); toast("取消扫描", cfg::WARN); return; }
+  s_scanPeerMark  = s_peerAt;
+  s_scanOtherMark = s_otherAt;
+  s_scanCh = 1;
+  s_scanAt = millis();
+  enow::setChannel(1);
+  sendBeacon();
+  s_lastBeacon = millis();
+  toast("扫信道 1/13", cfg::ACCENT, 900);      // 第一站也要有反馈，否则屏幕静止
+  Serial.println("scan start");
+}
+
+/* 返回 true 表示这一轮 loop 被扫描占用（不要再做别的） */
+static bool scanTick(uint32_t now) {
+  if (!s_scanCh) return false;
+  if (s_otherAt != s_scanOtherMark) {             // 发现了别组的设备
+    const uint8_t hit = s_scanCh;
+    s_scanCh = 0;
+    protoStart(s_group, hit);                    // 信道对上，组号仍是自己的
+    char b[48];
+    s_scanOtherMark = s_otherAt;
+    snprintf(b, sizeof b, "ch%u 有设备在 g%u · 组号不同", hit, (unsigned)s_otherGroup);
+    toast(b, cfg::WARN, 4000);
+    Serial.printf("scan other ch%u g%u\n", hit, (unsigned)s_otherGroup);
+    return true;
+  }
+  if (s_peerAt != s_scanPeerMark) {             // 有人应答
+    const uint8_t hit = s_scanCh;
+    s_scanCh = 0;
+    protoStart(s_group, hit);                   // 用新信道重开（rxbuf 复用，不碰堆）
+    char b[40];
+    snprintf(b, sizeof b, "找到对端 · ch%u 已切换", hit);
+    toast(b, cfg::OK);
+    Serial.printf("scan hit ch%u\n", hit);
+    return true;
+  }
+  if ((uint32_t)(now - s_scanAt) < 1200) return true;
+
+  ++s_scanCh;
+  if (s_scanCh > 13) {
+    s_scanCh = 0;
+    enow::setChannel(s_chan);
+    sendBeacon();
+    s_lastBeacon = millis();
+    toast("13 个信道都没人应答", cfg::WARN);
+    Serial.println("scan miss");
+    return true;
+  }
+  s_scanAt = now;
+  enow::setChannel(s_scanCh);
+  sendBeacon();
+  s_lastBeacon = now;
+  char b[28];
+  snprintf(b, sizeof b, "扫信道 %u/13", s_scanCh);
+  toast(b, cfg::ACCENT, 900);
+  return true;
+}
+
 /* fn+0：在线/离线切换。断开再上线要重新 init 分片层，
  * 而且 rxbuf 必须能重新 malloc 成功——所以只能走 protoStart/protoStop 这一对。 */
 static void toggleOnline() {
@@ -1080,6 +1171,8 @@ static void applyKeys(const KeyEv& ev) {
     }
     // 字母组拼音 / 1-4 选候选，都要在 fn+数字 之前排除
     if (fn && c >= '1' && c <= '8') { quickSend(c - '1'); handled = true; continue; }
+    // fn+r：扫信道找对端（两台信道不一致时唯一的自救手段）
+    if (fn && (c == 'r' || c == 'R')) { startScan(); handled = true; continue; }
     // fn+0：上线/离线（真机上唯一的协议开关入口，不能只留串口命令）
     if (fn && c == '0') { toggleOnline(); handled = true; continue; }
     // fn+s：设置页（组号/信道不改就只能和同组设备通，必须有界面入口）
@@ -1277,6 +1370,9 @@ static void cmdStat() {
   }
   /* toast 状态也报出来：抓图验证受时机影响（snap 前后要 1~2 秒，
    * 提示可能已经过期），问固件自己是确定的。 */
+  if (s_otherAt)
+    Serial.printf("other g%u ago=%ums\n", (unsigned)s_otherGroup,
+                  (unsigned)(millis() - s_otherAt));
   Serial.printf("toast=%s\n", toastActive() ? s_toast : "-");
 }
 
@@ -1439,6 +1535,18 @@ static void handle(char* line) {
   } else if (!strncmp(line, "voice", 5)) {
     uint32_t sec = line[5] ? (uint32_t)atoi(line + 5) : kVoiceSec;
     recordVoice(sec);
+  } else if (!strncmp(line, "bfake", 5)) {
+    /* 注入一个伪造 BEACON：src 用 1234，组号可指定。
+     * 没有第二台设备时，靠它验证「同组会发现对方 / 别组能识别出来」——
+     * 这两条决定了用户通不上时能不能得到有意义的提示。 */
+    uint16_t g = (uint16_t)atoi(line + 5);
+    if (!g) g = s_group;
+    uint8_t buf[48];
+    size_t n = proto::packBeacon(buf, sizeof buf, 0x1234, g, 1, 0x07,
+                                 (uint8_t)kVoiceSec, 0x01, 3072,
+                                 "BFK", 3, proto::TTL_DEFAULT, true);
+    if (n) enow::inject(buf, n);
+    Serial.printf("bfake g=%u\n", (unsigned)g);
   } else if (!strcmp(line, "vfake")) {
     /* 没有第二台设备时验证"收到语音"的整条链路：
      * 造 1 秒 440Hz → μ-law → 调 onMessage(src=对端) →
@@ -1607,13 +1715,15 @@ void loop() {
 
   if (enow::up()) {
     enow::poll();
-    g_link.tick(millis());
-    pumpOut(millis());
-    if ((int32_t)(millis() - s_lastBeacon) > 5000) {
+    if (!scanTick(millis())) {
+      g_link.tick(millis());
+      pumpOut(millis());
+    }
+    if (!s_scanCh && (int32_t)(millis() - s_lastBeacon) > 5000) {
       s_lastBeacon = millis();
       sendBeacon();
     }
-    radioWatchdog(millis());
+    if (!s_scanCh) radioWatchdog(millis());
   }
 
   // 光标闪 + toast 到期擦除：至少 120ms 重绘一次

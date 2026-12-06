@@ -213,7 +213,9 @@ def run(d, orig):
     # 语音缓冲按 3 秒开（不是 4 秒）后余量约 45KB；掉到 35 以下说明
     # 又有东西偷偷占了内存，先报警再说。
     check("A3 空闲堆 > 35KB", heap > 35, f"{heap}KB")
-    check("A4 默认页面是聊天（page 0 后无候选条）", "page=0" in d.cmd("page 0", 0.4))
+    # 刚刷完固件时 USB CDC 重新枚举，第一条命令常被吞（空响应）——补读一次
+    r = d.cmd("page 0", 0.5) or d.cmd("page 0", 0.5)
+    check("A4 默认页面是聊天（page 0 无候选条）", "page=0" in r, r.strip())
 
     # 物理屏方向：抓图读的是离屏画布，画布永远是 240×135，所以
     # 「多转了一次导致只显示半屏」这种 bug 抓图完全看不出来。
@@ -392,6 +394,26 @@ def run(d, orig):
     d.key("DEL", 0.7)                     # 退出设置页
     d.cmd("page 0", 0.4)
 
+    # 对端发现：没有第二台设备也能验。
+    # BEACON 是"发现"用的，不能按组号过滤 —— 两台组号不同时，
+    # 如果连 BEACON 都丢掉，用户就看不到任何迹象，只能瞎猜为什么不通。
+    # 注意用「当前组号+1」：E 组已经把组号改成 555 了，硬写 555 就成了同组
+    g_now = int(re.search(r"group=(\d+)", d.cmd("cfg", 0.7)).group(1))
+    d.cmd(f"bfake {g_now + 1}", 0.9)      # 别组
+    st_o = d.cmd("stat", 0.7)
+    check("J3 别组的 BEACON 被识别（但不当作对端）",
+          f"other g{g_now + 1}" in st_o and "peer none" in st_o, grab(st_o, "other "))
+    d.cmd("bfake", 0.9)                   # 同组（默认取当前组号）
+    st_p = d.cmd("stat", 0.7)
+    check("J4 同组 BEACON 变成对端", "peer id=1234" in st_p and "online" in st_p,
+          grab(st_p, "peer id="))
+    check("J5 BEACON 里的昵称被记住", "nick=BFK" in st_p, grab(st_p, "nick="))
+
+    # bfake 造出了一个"在线对端"，会污染后面的扫信道用例（一进 ch1 就命中）。
+    # off/on 会清 s_peerAt（protoStop 里），这是唯一的重置口子。
+    d.key("fn+0", 0.6)
+    d.key("fn+0", 1.2)
+
     d.cmd("nick " + orig["nick"], 0.5)    # 还原现场
 
     # ══════════════ F 语音 ══════════════
@@ -515,6 +537,18 @@ def run(d, orig):
     check("H7 开关后空闲堆没塌（> 35KB）",
           int((re.search(r"free=(\d+)KB", stc) or [0, 0])[1]) > 35,
           grab(stc, "free="))
+
+    # 扫信道：两台信道不一样时物理上收不到帧，这是最难查的故障。
+    # 单机没人应答，所以验「能进扫描、再按一次能取消、且回到原信道」。
+    ch_before = re.search(r"chan=(\d+)", d.cmd("cfg", 0.7)).group(1)
+    d.key("fn+r", 0.8)
+    sts = d.cmd("stat", 0.6)
+    check("H8 fn+r 进入扫信道", "扫信道" in sts, grab(sts, "toast="))
+    d.key("fn+r", 1.0)                    # 再按一次 = 取消
+    sts2 = d.cmd("stat", 0.6)
+    check("H9 再按一次取消扫描", "取消" in sts2 and "up=1" in sts2, grab(sts2, "toast="))
+    ch_after = re.search(r"chan=(\d+)", d.cmd("cfg", 0.7)).group(1)
+    check("H10 取消后仍停在原信道", ch_before == ch_after, f"{ch_before}->{ch_after}")
 
     # ══════════════ I 持久化（要重启，放最后） ══════════════
     # 落盘是「静默 10 秒才写」的节流策略，所以这里必须真的等够时间，
