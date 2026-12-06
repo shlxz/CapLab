@@ -1157,6 +1157,17 @@ static void cmdStat() {
   Serial.printf("ime ready=%d on=%d\n", (int)ime::ready(), (int)ime::on());
   Serial.printf("voice buf=%d last=%uB dur=%ums\n", (int)(s_lastVoice != nullptr),
                 (unsigned)s_lastVoiceLen, (unsigned)s_lastVoiceDur);
+  /* 对端在线：BEACON 5 秒一发，15 秒没收到就当离线。
+   * 双机自检就是读这一行 —— 没有它，只能靠"发一条看看对方有没有"，
+   * 那是黑箱。ago 是「最后一次收到 BEACON 距今多少毫秒」。 */
+  if (s_peerAt) {
+    Serial.printf("peer id=%04X nick=%s ago=%ums %s\n", s_peerId,
+                  s_peerNick[0] ? s_peerNick : "-",
+                  (unsigned)(millis() - s_peerAt),
+                  (uint32_t)(millis() - s_peerAt) < 15000 ? "online" : "stale");
+  } else {
+    Serial.println("peer none（还没收到过 BEACON）");
+  }
 }
 
 static void handle(char* line) {
@@ -1201,6 +1212,16 @@ static void handle(char* line) {
     Serial.printf("mbox n=%d\n", cnt);
   } else if (!strcmp(line, "peer")) {
     Serial.println("peer: BEACON 只在串口可见");
+  } else if (!strncmp(line, "group", 5)) {
+    /* 组号是软件过滤：收得到但组号不对会被丢。信道不一致则连收都收不到，
+     * 所以对齐两台设备时先看信道、再看组号。 */
+    int v = atoi(line + 5);
+    if (v >= 1 && v <= 9999) {
+      s_group = (uint16_t)v;
+      if (enow::up()) protoStart(s_group, s_chan);
+      else            s_prefs.putUInt("group", s_group);
+    }
+    Serial.printf("group=%u chan=%u\n", (unsigned)s_group, (unsigned)s_chan);
   } else if (!strncmp(line, "chan", 4)) {
     int v = atoi(line + 4);
     if (v < 1) v = 1;

@@ -217,6 +217,9 @@ def run(d, orig):
     dp = d.cmd("disp", 0.7)
     check("A5 逻辑分辨率 240x135（没被多转一次）", "disp w=240 h=135" in dp and "OK" in dp,
           dp.strip())
+    # 单机下必然「没有对端」，但这一行必须存在：双机自检（tools/link2.py）
+    # 全靠解析它判断通没通。格式坏了那边会静默变成"不通"。
+    check("A6 stat 带 peer 行（双机自检依赖）", "peer " in st, grab(st, "peer"))
 
     # ══════════════ B 键盘注入 ══════════════
     d.clear_input()
