@@ -6,7 +6,7 @@ namespace cfg {
 
 // 出包前改这里：splash、状态条、stat 命令共用
 constexpr const char* FW_NAME    = "CapTalk";
-constexpr const char* FW_VERSION = "0.1.3";
+constexpr const char* FW_VERSION = "0.1.4";
 
 constexpr int W = 240;
 constexpr int H = 135;

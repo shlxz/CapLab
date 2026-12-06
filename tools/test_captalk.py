@@ -483,8 +483,12 @@ def run(d, orig):
     # （和 CapChat 的 apicfg 漏 commit 一模一样的坑）。
     # 用 stat 的 toast= 行判定，不靠抓图：snap 前后要 1~2 秒，
     # 提示常常已经过期 —— 抓图断言会时过时不过（实测第一遍过、第二遍 0px）。
-    d.cmd("vfake", 1.0)                  # 走 onMessage 真实路径，不依赖射频自环
-    stt = d.cmd("stat", 0.8)
+    # vfake 在喇叭还在播时会返回"忙"（不能改正在播放的采样缓冲），等一拍再试
+    r = d.cmd("vfake", 1.0)
+    if "忙" in r:
+        time.sleep(1.2)
+        d.cmd("vfake", 1.0)
+    stt = d.cmd("stat", 0.8) or d.cmd("stat", 0.8)   # CDC 偶尔吞首条
     check("G7 设置页收消息：toast 被设起来", "toast=收到语音" in stt, grab(stt, "toast="))
     p = d.snap("settoast")
     nb = count_color(p, is_blue, 110, 135) if p else -1
@@ -497,6 +501,25 @@ def run(d, orig):
     check("G5 设置页首行高亮框", ok,
           f"{count_color(p, is_accent, 17, 31) if p else -1}px@17..31")
     d.cmd("page 0", 0.5)
+
+    # ══════════════ K 未读与滚动 ══════════════
+    # 用户翻着历史时来了新消息，不能把视图猛拉回底部（会丢上下文）。
+    d.cmd("clear", 0.5)
+    for i in range(4):
+        d.cmd(f"send H{i}", 0.45)
+    time.sleep(0.8)
+    d.key("fn+u", 0.5)                    # 往回翻
+    d.key("fn+u", 0.5)
+    d.cmd("vfake", 0.9)                   # 来一条"收到的"消息
+    p = d.snap("unread")
+    npx = count_color(p, is_accent, 96, 112) if p else -1
+    check("K1 翻历史时来消息：底部出现「N 条新消息」", npx > 60, f"{npx}px@96..112")
+    d.key("fn+d", 0.7)                    # 一次回到底部
+    p2 = d.snap("unread2")
+    npx2 = count_color(p2, is_accent, 96, 112) if p2 else -1
+    check("K2 fn+d 回到底部后提示消失", npx2 < 30, f"{npx2}px@96..112")
+
+    d.cmd("clear", 0.4)
 
     # ══════════════ H 边界 ══════════════
     d.cmd("clear", 0.5)
@@ -542,10 +565,10 @@ def run(d, orig):
     # 单机没人应答，所以验「能进扫描、再按一次能取消、且回到原信道」。
     ch_before = re.search(r"chan=(\d+)", d.cmd("cfg", 0.7)).group(1)
     d.key("fn+r", 0.8)
-    sts = d.cmd("stat", 0.6)
+    sts = d.cmd("stat", 0.6) or d.cmd("stat", 0.6)
     check("H8 fn+r 进入扫信道", "扫信道" in sts, grab(sts, "toast="))
     d.key("fn+r", 1.0)                    # 再按一次 = 取消
-    sts2 = d.cmd("stat", 0.6)
+    sts2 = d.cmd("stat", 0.6) or d.cmd("stat", 0.6)
     check("H9 再按一次取消扫描", "取消" in sts2 and "up=1" in sts2, grab(sts2, "toast="))
     ch_after = re.search(r"chan=(\d+)", d.cmd("cfg", 0.7)).group(1)
     check("H10 取消后仍停在原信道", ch_before == ch_after, f"{ch_before}->{ch_after}")

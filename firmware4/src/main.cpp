@@ -168,7 +168,11 @@ struct Out {
 
 static Msg s_msgs[kMsgSlots];
 static int s_msgPos = 0;
-static int s_scroll = 0;     // 往回翻了几条（0 = 最新）；msgNew 里要清零
+static int s_scroll = 0;     // 往回翻了几条（0 = 最新）
+/* 用户翻着历史时来了新消息：**不要**把视图猛拉回底部——
+ * 正在读老消息的人会直接丢掉上下文（微信也是给一条"↓ 新消息"）。
+ * 这里只计数，等他自己按 fn+d 回到底部。 */
+static int s_newBelow = 0;
 static Out s_out[kOutSlots];
 static int s_curOut = -1;
 static uint32_t s_prevOk = 0, s_prevFail = 0;
@@ -186,7 +190,8 @@ static Msg* msgNew(bool mine, uint16_t src, uint8_t kind, uint32_t msgId,
   m.msgId = msgId;
   m.at = millis();
   m.out = outIdx;
-  s_scroll = 0;                  // 来了新消息就回到最新
+  if (!mine && s_scroll > 0) ++s_newBelow;    // 正在看历史：只记数，不打断
+  else { s_scroll = 0; s_newBelow = 0; }
   size_t c = n < sizeof(m.text) - 1 ? n : sizeof(m.text) - 1;
   memcpy(m.text, text, c);
   m.text[c] = 0;
@@ -551,7 +556,10 @@ static bool toastActive() { return millis() < s_toastUntil && s_toast[0]; }
  * 聊天页画在消息区顶部（贴底会压住刚发出去那条气泡），
  * 设置页画在底部提示行（那里本来就是"临时说明"，被提示音/收消息占用正合适）。 */
 static void drawToast(int y) {
-  ui::canvas.fillRect(0, y, cfg::W, 19, cfg::SURFACE);
+  /* 背景用 SURFACE2 而不是 SURFACE：后者和页面底色只差一点，
+   * 盖在半截气泡上时看起来像"气泡被渲染坏了"，而不是"这里有个浮层"。 */
+  ui::canvas.fillRect(0, y, cfg::W, 19, cfg::SURFACE2);
+  ui::canvas.drawFastHLine(0, y + 18, cfg::W, cfg::LINE);
   ui::cnFit(6, y + 3, cfg::W - 12, s_toastCol, s_toast);
 }
 
@@ -654,7 +662,10 @@ static void drawChat() {
   char left[24];
   int  dot;
   if (enow::up()) {
-    snprintf(left, sizeof left, "%04X g%u", s_selfId, (unsigned)s_group);
+    /* 信道也要看得见：排错时"我在哪条信道"和"对方在哪条"是一等公民，
+     * 藏在设置页里等于没有。 */
+    snprintf(left, sizeof left, "%04X g%u ch%u", s_selfId, (unsigned)s_group,
+             (unsigned)s_chan);
     dot = g_link.busy() ? 1 : 2;
   } else {
     snprintf(left, sizeof left, "离线 · fn+0");
@@ -663,7 +674,9 @@ static void drawChat() {
   char mid[16] = "";
   if (enow::up()) {
     const bool peerOn = (uint32_t)(millis() - s_peerAt) < 15000 && s_peerAt;
-    ui::statusBar(left, peerOn ? "+1" : "", dot, 0, ui::battery());
+    /* 有昵称就显示昵称（最多 8 字符，statusBar 会按宽度裁），没有退回 +1。
+     * 同组三个人时 "+1" 完全没法区分谁在线。 */
+    ui::statusBar(left, peerOn ? (s_peerNick[0] ? s_peerNick : "+1") : "", dot, 0, ui::battery());
   } else {
     ui::statusBar(left, mid, dot, 0, ui::battery());
   }
@@ -671,7 +684,11 @@ static void drawChat() {
   // ---- 消息气泡（从底部往上） ----
   /* 组拼音时候选条浮在 FOOT_Y-20 起（93..112），气泡必须整体让位，
    * 否则最后一条气泡的下半截会被候选条盖掉——看起来像气泡被切断。 */
-  int y = ime::hasBuf() ? cfg::FOOT_Y - 22 : cfg::FOOT_Y - 2;
+  /* 候选条 / 未读提示都浮在消息区底部，气泡要让位——
+   * 不让位就是"最后一条气泡下半截被切掉"，看着像渲染坏了。 */
+  int y = ime::hasBuf()      ? cfg::FOOT_Y - 22
+        : (s_newBelow > 0)   ? cfg::FOOT_Y - 18
+                             : cfg::FOOT_Y - 2;
   for (int k = 0; k < kMsgSlots; k++) {
     const Msg* m = msgAt(k + s_scroll);
     if (!m) break;
@@ -726,6 +743,14 @@ static void drawChat() {
       else if (stt == OS_PENDING) ui::small(bx - 11, y + h - 12, cfg::DIM, ".");
     }
     y -= 4;
+  }
+
+  // ---- 有未读但不打断阅读时的提示 ----
+  if (s_newBelow > 0 && !ime::hasBuf()) {
+    ui::fill(0, cfg::FOOT_Y - 16, cfg::W, 15, cfg::SURFACE2);
+    char b[40];
+    snprintf(b, sizeof b, "%d 条新消息 · fn+d 回到底部", s_newBelow);
+    ui::cnFit(6, cfg::FOOT_Y - 14, cfg::W - 12, cfg::ACCENT, b);
   }
 
   // ---- 候选条（浮在消息区底部） ----
@@ -1164,7 +1189,8 @@ static void applyKeys(const KeyEv& ev) {
       continue;
     }
     if (fn && (c == 'd' || c == 'D')) {
-      if (s_scroll > 0) s_scroll--;
+      if (s_newBelow) { s_scroll = 0; s_newBelow = 0; }   // 一次回到底部
+      else if (s_scroll > 0) s_scroll--;
       s_dirty = true;
       handled = true;
       continue;
