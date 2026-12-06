@@ -1480,6 +1480,10 @@ static void cmdStat() {
   /* 设置页的选中行/编辑态：验收脚本要能确定「现在是不是在输入数字」，
    * 靠抓图猜不太行（光标是一闪一闪的）。 */
   Serial.printf("set sel=%d edit=%d page=%d\n", s_setSel, (int)s_setEdit, s_page);
+  /* 电量：状态栏只有 4 根小柱子，看不出"一小时掉了多少"。
+   * 挂机耐久测试靠这一行算续航 —— 电压比百分比细，掉一格电之前先看到 mV 在走。 */
+  Serial.printf("batt %d%% %ldmV chg=%d\n", ui::battery(),
+                (long)M5.Power.getBatteryVoltage(), (int)M5.Power.isCharging());
 }
 
 static void handle(char* line) {
