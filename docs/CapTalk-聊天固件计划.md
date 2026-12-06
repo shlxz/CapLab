@@ -987,3 +987,63 @@ Flash 1255473 / 3145728 (39.9%)   RAM 101984 / 327680 (31.1%)
 
 **词库前置条件要写清楚**：中文输入依赖 flash `0x500000` 的拼音词库（与 CapChat 共用）。
 刷过 CapChat 的设备已经有了；没刷过的设备刷完只能打英文，聊天本身完全正常。
+
+
+## 18. 0.1.1：多转了一次屏幕（2026-12-06）
+
+用户上手第一句是「为啥这是横着的？」，第二句「这固件只占了一半屏幕」。
+**这是 0.1.0 的真 bug，而且抓图永远发现不了。**
+
+### 18.1 根因
+
+`setup()` 里无条件 `M5Cardputer.Display.setRotation(1)`。
+
+但 M5GFX 0.3.0 的板型分支已经写死：
+
+```cpp
+case board_M5Cardputer:
+case board_M5CardputerADV:
+  w = 240; h = 135;
+  pnl_cfg.offset_rotation = 0;
+  r = 0;                        // begin() 出来就是横屏
+```
+
+所以 `begin()` 之后逻辑分辨率**已经是 240×135**，再 `setRotation(1)` 就是
+第二次旋转 → 逻辑分辨率变成 **135×240**。而 `ui::canvas` 是 240×135 的精灵，
+`pushSprite(0,0)` 到 135 宽的屏上 → **只落进左边 135 列，右边 105 列全黑**。
+
+物理观感正是用户说的两句：画面横躺着（转了 90°）、只占一半（240 里有 105 列没显示）。
+
+### 18.2 为什么抓图和回归都没拦住
+
+`snap` 读的是**离屏画布**（`s_rle` 编码的是 canvas 像素），canvas 被显式
+`createSprite(240,135)`，跟物理屏方向毫无关系。所以：
+
+- 抓图永远是完整的 240×135 → 看起来一切正常
+- `pushSprite` 之后被裁掉的那 105 列，在抓图里根本没有体现
+
+**教训：抓图验证的是「画对了没」，验证不了「推屏对不对」。**
+推屏层的 bug 必须问固件自己。
+
+### 18.3 修法
+
+```cpp
+// CapLab / CapChat 都有这个判断，这版抄漏了
+if (M5Cardputer.Display.height() > M5Cardputer.Display.width()) {
+  M5Cardputer.Display.setRotation(1);
+}
+```
+
+另加 `disp` 串口命令，直接报运行时的真实参数：
+
+```
+disp w=240 h=135 rot=0 board=24 want=240x135 OK
+```
+
+`board=24` 就是 `board_M5CardputerADV`；`MISMATCH` 表示又被转歪了。
+回归脚本 A5 项断言 `disp w=240 h=135` + `OK`——**这是唯一能自动拦住这类 bug 的断言**。
+
+### 18.4 0.1.0 废弃
+
+`release/captalk-0.1.0/` 已删除（它是半屏的）。0.1.1 按 esptool 0x10000 实测刷入：
+`disp OK`、自动上线 `g555 ch2`、`free=49KB`、53 项回归全过。

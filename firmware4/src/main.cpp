@@ -1214,6 +1214,15 @@ static void handle(char* line) {
     snapEmitChunk((size_t)atoi(line + 5));
   } else if (!strcmp(line, "stat")) {
     cmdStat();
+  } else if (!strcmp(line, "disp")) {
+    /* 物理屏方向自查：逻辑宽高必须是 240×135。
+     * 如果这里是 135×240，说明被多转了一次（抓图仍会是 240×135，
+     * 因为抓的是离屏画布，所以只看抓图永远发现不了这个问题）。 */
+    auto& d = M5Cardputer.Display;
+    Serial.printf("disp w=%d h=%d rot=%d board=%d want=%dx%d %s\n",
+                  d.width(), d.height(), (int)d.getRotation(), (int)d.getBoard(),
+                  cfg::W, cfg::H,
+                  (d.width() == cfg::W && d.height() == cfg::H) ? "OK" : "MISMATCH");
   } else if (!strcmp(line, "ime")) {
     ime::diag();
   } else if (!strncmp(line, "keys ", 5)) {
@@ -1343,7 +1352,16 @@ static void handle(char* line) {
 void setup() {
   auto cfgM5 = M5.config();
   M5Cardputer.begin(cfgM5, true);
-  M5Cardputer.Display.setRotation(1);
+
+  /* 只在「库给的是竖屏」时才转。
+   * M5GFX 0.3.0 的 board_M5CardputerADV 分支已经 `w=240; h=135; r=0`，
+   * 也就是 begin() 出来就是 240×135 横屏。无条件 setRotation(1) 会把它
+   * 再转一次 → 逻辑分辨率变成 135×240，240 宽的画面只剩左边 135 列，
+   * 物理屏上就是「画面横躺着、只占一半」。CapLab / CapChat 都有这个判断，
+   * 这版抄漏了。 */
+  if (M5Cardputer.Display.height() > M5Cardputer.Display.width()) {
+    M5Cardputer.Display.setRotation(1);
+  }
 
   Serial.begin(115200);
   delay(500);

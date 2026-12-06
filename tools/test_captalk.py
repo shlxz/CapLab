@@ -211,6 +211,13 @@ def run(d, orig):
     check("A3 空闲堆 > 35KB", heap > 35, f"{heap}KB")
     check("A4 默认页面是聊天（page 0 后无候选条）", "page=0" in d.cmd("page 0", 0.4))
 
+    # 物理屏方向：抓图读的是离屏画布，画布永远是 240×135，所以
+    # 「多转了一次导致只显示半屏」这种 bug 抓图完全看不出来。
+    # 只能问固件自己：逻辑分辨率必须是 240×135。
+    dp = d.cmd("disp", 0.7)
+    check("A5 逻辑分辨率 240x135（没被多转一次）", "disp w=240 h=135" in dp and "OK" in dp,
+          dp.strip())
+
     # ══════════════ B 键盘注入 ══════════════
     d.clear_input()
     d.key("fn+SPACE")                     # 切一次，下面统一按读到状态纠偏
