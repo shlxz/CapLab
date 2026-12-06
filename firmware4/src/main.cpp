@@ -134,6 +134,26 @@ static void sendBeacon();
 /* 新消息提示音开关。放在 NVS（`captalk`/`snd`），默认开。
  * 不占设置页位置——那页 6 行已经排满了，再加一行就压到提示行。 */
 static bool s_snd = true;
+
+/* ── 自动息屏 ────────────────────────────────────────────────
+ * 这台机器的真实用法是「放在桌上挂着等消息」，整天全亮背光既费电又容易烧屏。
+ * 到点把背光关掉，任意按键点亮 —— 而且那一下按键要吞掉：否则唤醒用的那下
+ * 会顺手把字打进输入框、或者把 ENTER 当发送，很吓人。
+ * （CapLab 的 1.5.x 就是这个做法，在这里复用，行为一致。）
+ * 收到消息也要亮：看不见的通知等于没通知。 */
+static uint16_t s_sleepSec = 30;      // 0 = 不熄屏
+static uint8_t  s_bright   = 200;
+static bool     s_dimmed   = false;
+static uint32_t s_lastAct  = 0;
+
+static void wakeScreen() {
+  if (!s_dimmed) { s_lastAct = millis(); return; }
+  s_dimmed = false;
+  s_lastAct = millis();
+  M5Cardputer.Display.setBrightness(s_bright);
+  s_dirty = true;
+}
+
 /* 最后一条收到的语音属于哪条消息：气泡靠它标 ▶（可播）/ 灰点（已被覆盖）。
  * 只留一条语音是内存决定的（24KB/条，没有 PSRAM），所以必须让用户看得出
  * 哪条还能听——否则按 ENTER 播了一条完全不相干的语音，像 bug。 */
@@ -294,6 +314,10 @@ static void onMessage(uint32_t msgId, uint16_t src, uint8_t kind,
    * 自己发的（自环测试）不响——src == s_selfId 就是自己回来的。 */
   if (src != s_selfId && s_snd && s_vol > 0)
     beep(kind == proto::K_VOICE ? 880.0f : 1320.0f, 70);
+  /* 息屏时收到消息要亮起来：看不见的通知等于没通知。
+   * 亮的时长就按一次"窗口活动"算（再走一遍 s_sleepSec），
+   * 群里有消息连着来的时候屏幕会一直亮着，那也符合用户预期。 */
+  if (src != s_selfId) wakeScreen();
   msgNew(false, src, kind, msgId, brief, strlen(brief), -1);
 }
 
@@ -1277,6 +1301,10 @@ static void applyKeys(const KeyEv& ev) {
 static void onKey() {
   auto& kb = M5Cardputer.Keyboard;
   if (!kb.isChange() || !kb.isPressed()) return;
+  /* 息屏状态下第一下按键只负责点亮，不往下传 —— 用户是想看看屏幕，
+   * 不是想往输入框里塞一个字符（这个坑 CapLab 上踩过）。 */
+  if (s_dimmed) { wakeScreen(); return; }
+  s_lastAct = millis();
   auto st = kb.keysState();
 
   KeyEv ev;
@@ -1298,6 +1326,10 @@ static void onKey() {
  *   keys zhongguo    一次注入一串（组拼音用，避免 8 次往返） */
 static void injectKey(const char* spec) {
   if (!spec || !*spec) return;
+  /* 串口注入也点亮屏幕，但不吞按键：验收脚本要能证明「息屏时注入的字符
+   * 照样进输入框」（真键盘是吞的，见 onKey —— 两者的差别是有意的）。 */
+  if (s_dimmed) wakeScreen();
+  s_lastAct = millis();
   KeyEv ev;
   if (!strncmp(spec, "fn+", 3)) { ev.fn = true; spec += 3; }
 
@@ -1311,6 +1343,21 @@ static void injectKey(const char* spec) {
   applyKeys(ev);
   Serial.printf("key %s in=[%s] ime=%d buf=%s\n", spec, s_input,
                 (int)ime::on(), ime::hasBuf() ? ime::buf() : "-");
+}
+
+/* 息屏检查：放在 loop 里每轮跑，不占额外定时器。 */
+static void sleepTick(uint32_t now) {
+  /* slp=0 只是关掉"自动"熄屏，不等于禁止手动 dim ——
+   * 早先这里写成 `if (!s_sleepSec) wakeScreen()`，结果 slp=0 时
+   * 手动点屏后下一轮 loop 立刻又把它点亮，dim 命令看着完全没作用。 */
+  /* 正在输入组号/昵称时不息屏：一组数字还没按完屏幕黑了，
+   * 用户会以为键盘坏了（而且唤醒那一下是吃掉的，敲的第一个数字就没了）。 */
+  if (s_setEdit) { s_lastAct = now; return; }
+  if (!s_sleepSec || s_dimmed) return;
+  if ((uint32_t)(now - s_lastAct) >= (uint32_t)s_sleepSec * 1000) {
+    s_dimmed = true;
+    M5Cardputer.Display.setBrightness(0);
+  }
 }
 
 // ================================================================ 串口抓图
@@ -1425,6 +1472,14 @@ static void cmdStat() {
    * （每站换一次提示，中间那一下可能刚好过期），验收脚本会偶发红。
    * 0 = 没在扫，其余 = 当前停在的信道。 */
   Serial.printf("scan=%u\n", (unsigned)s_scanCh);
+  /* 背光/息屏状态：验「到点有没有真的熄」「按键有没有点亮」只能问固件，
+   * 抓图看不出来（画的是帧缓冲，背光关了照样有内容）。 */
+  Serial.printf("disp bright=%u dim=%d slp=%us idle=%us\n", (unsigned)s_bright,
+                (int)s_dimmed, (unsigned)s_sleepSec,
+                (unsigned)((millis() - s_lastAct) / 1000));
+  /* 设置页的选中行/编辑态：验收脚本要能确定「现在是不是在输入数字」，
+   * 靠抓图猜不太行（光标是一闪一闪的）。 */
+  Serial.printf("set sel=%d edit=%d page=%d\n", s_setSel, (int)s_setEdit, s_page);
 }
 
 static void handle(char* line) {
@@ -1569,9 +1624,42 @@ static void handle(char* line) {
     }
     Serial.printf("nick=[%s] peer=[%s]\n", s_nick, s_peerNick);
   } else if (!strcmp(line, "cfg")) {
-    Serial.printf("cfg group=%u chan=%u vol=%d voice=%u up=%d\n",
+    Serial.printf("cfg group=%u chan=%u vol=%d voice=%u up=%d slp=%u bl=%u\n",
                   (unsigned)s_group, (unsigned)s_chan, s_vol,
-                  (unsigned)s_voiceSec, (int)enow::up());
+                  (unsigned)s_voiceSec, (int)enow::up(),
+                  (unsigned)s_sleepSec, (unsigned)s_bright);
+  } else if (!strncmp(line, "slp", 3)) {
+    /* 自动息屏秒数。0 = 永不熄屏。走串口而不是设置页：那页 6 行已经排满。
+     * 验收脚本靠它把「等 30 秒」缩到「等 2 秒」——等 30 秒的用例没人愿意跑第二遍。 */
+    if (line[3] == ' ') {
+      int v = atoi(line + 4);
+      s_sleepSec = (v >= 0 && v <= 600) ? (uint16_t)v : s_sleepSec;
+      s_prefs.putUInt("slp", s_sleepSec);
+      s_lastAct = millis();               // 刚改完不该立刻熄屏
+      if (!s_sleepSec && s_dimmed) wakeScreen();   // 设成"不熄屏"时顺便点亮
+    }
+    Serial.printf("slp=%u\n", (unsigned)s_sleepSec);
+  } else if (!strncmp(line, "bl", 2) && (line[2] == ' ' || line[2] == 0)) {
+    if (line[2] == ' ') {
+      int v = atoi(line + 3);
+      if (v >= 20 && v <= 255) {
+        s_bright = (uint8_t)v;
+        s_prefs.putUInt("bl", s_bright);
+        if (!s_dimmed) M5Cardputer.Display.setBrightness(s_bright);
+      }
+    }
+    Serial.printf("bl=%u dim=%d\n", (unsigned)s_bright, (int)s_dimmed);
+  } else if (!strncmp(line, "dim", 3)) {
+    /* 立刻进/出息屏。带参数是"设成"（幂等，验收脚本可以补发），
+     * 不带参数是"切换"（人工点屏用）。 */
+    bool want = (line[3] == ' ') ? atoi(line + 4) != 0 : !s_dimmed;
+    if (want && !s_dimmed) {
+      s_dimmed = true;
+      M5Cardputer.Display.setBrightness(0);
+    } else if (!want && s_dimmed) {
+      wakeScreen();
+    }
+    Serial.printf("dim=%d\n", (int)s_dimmed);
   } else if (!strncmp(line, "vlen", 4)) {
     // 语音时长只能走设置页对人来说太绕，给回归脚本留个后门
     uint32_t v = (uint32_t)atoi(line + 4);
@@ -1745,7 +1833,14 @@ void setup() {
     strncpy(s_nick, nk.c_str(), sizeof s_nick - 1);
     s_nick[sizeof s_nick - 1] = 0;
     s_snd = s_prefs.getUInt("snd", 1) != 0;
+    /* 息屏秒数：0 = 永不熄屏；默认 30 秒。亮度 20~255 防 0 之外看不清。 */
+    uint32_t slp = s_prefs.getUInt("slp", 30);
+    s_sleepSec = (slp <= 600) ? (uint16_t)slp : 30;
+    uint32_t bri = s_prefs.getUInt("bl", 200);
+    s_bright = (uint8_t)((bri >= 20 && bri <= 255) ? bri : 200);
   }
+  M5Cardputer.Display.setBrightness(s_bright);
+  s_lastAct = millis();
   protoStart(s_group, s_chan);
   msgsLoad();          // 必须在 protoStart 之后：selfId 定了才认得自己的消息
 
@@ -1801,6 +1896,7 @@ void loop() {
   // 光标闪 + toast 到期擦除：至少 120ms 重绘一次
   static uint32_t s_lastDraw = 0;
   uint32_t now = millis();
+  sleepTick(now);
   bool need = s_dirty || (uint32_t)(now - s_lastDraw) > 600;
   if (need && (uint32_t)(now - s_lastDraw) > 100) {
     drawAll();

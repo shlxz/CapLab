@@ -7,8 +7,12 @@
   D 消息     入队、发件箱、离线保护、快捷短语、超长分片
   E 设置页   改组号/信道/音量、非法输入、返回
   F 语音     录音、语音条、回放、时长档位
-  G 抓图     页面渲染、候选条、设置页
-  H 边界     空输入、连续发送、输入上限、清历史
+  G 抓图     页面渲染、候选条、设置页 toast
+  H 边界     空输入、连续发送、输入上限、清历史、开关/扫描
+  I 持久化   重启后历史还在、顺序、自动上线
+  J 昵称     BEACON 发现、别组识别、昵称记忆
+  K 未读     翻历史时来消息不抢视图
+  L 息屏     到点熄屏、按键点亮、收到消息自动亮、亮度可调
 
 用法：python tools/test_captalk.py [COM7]
 
@@ -65,7 +69,40 @@ class Dev:
     # key 类**不能**重发 —— 多按一次会改状态（记忆里踩过）。
     _SAFE = {"stat", "cfg", "disp", "mbox", "in", "page", "ime", "tw",
              "last", "peer", "snd", "nick", "group", "chan", "tmsg", "tclr",
-             "ver", "bfake"}
+             "ver", "bfake", "slp", "bl", "dim"}
+
+    # 「一条响应算读完了」的判据：每类命令的**最后几行**。
+    # USB CDC 的输出会被切成几段、中间还能停 >120ms，于是 read_all 常常
+    # 只拿到前半截、而且恰好停在换行处 —— 只看「非空」判断不出来。
+    # 少了这些结尾标记就补发（这些都是只读命令，重发只多读一次）。
+    _TAIL = {
+        "stat": ("stat up=", "scan="),
+        "cfg":  ("cfg group=", "bl="),
+        "disp": ("disp w=", "OK"),
+        "mbox": ("mbox n=",),
+        "ver":  ("ver=",),
+        "peer": ("peer:",),
+        "in":   ("in=[",),
+    }
+
+    def settle(self, quiet=0.12, maxt=1.0):
+        """把「还在路上」的后半段读回来。
+
+        这是这一轮真正的根因：`dev.send` 发完等 wait 秒、`read_all()` 一次就收工，
+        而 USB CDC 的输出是分片到达的。实测连续 8 次扫/取消有 1 次只读到 244 字节
+        （正常 300），`toast=` 和 `scan=` 那两行压根没来 —— 表现为「命令丢了」，
+        其实是**响应被截断**，于是 J3/H5/H9 各偶发红一次，还查不到原因。
+        规则：非空之后继续读到「安静 quiet 秒」为止，才认为一条响应结束。"""
+        buf, t0, last = "", time.time(), time.time()
+        while time.time() - t0 < maxt:
+            time.sleep(0.03)
+            chunk = self.ser.read_all().decode("utf-8", "replace")
+            if chunk:
+                buf += chunk
+                last = time.time()
+            elif time.time() - last > quiet:
+                break
+        return buf
 
     def cmd(self, c, wait=0.7, tries=0):
         self.flush()
@@ -74,12 +111,16 @@ class Dev:
         # 重发一次 `key 1` 等于多按一次键。曾出现过连续几次整段被 CDC 吞掉，
         # 只补发一次不够，所以这里按「非空才停」循环。
         n = tries or (4 if name in self._SAFE else 1)
+        tail = self._TAIL.get(name, ())
         r = ""
         for _ in range(n):
-            r = dev.send(self.ser, c, wait)
-            if not r.strip():          # USB CDC 偶尔把整段输出吞掉，补读
-                r = self.drain("", 1.2)
-            if r.strip():
+            chunk = dev.send(self.ser, c, wait)
+            if not chunk.strip():      # USB CDC 偶尔把整段输出吞掉，补读
+                chunk = self.drain("", 1.2)
+            if chunk.strip():
+                chunk += self.settle() # 半截响应补读
+                r = chunk              # 以最后一次完整响应为准，不拼旧内容
+            if r.strip() and all(t in r for t in tail):
                 break
             self.flush()
         return r
@@ -192,6 +233,9 @@ def main():
         print("[!] 读不到 cfg，设备可能没起来：", repr(cur))
         sys.exit(2)
     orig = dict(group=m.group(1), chan=m.group(2), vol=m.group(3), voice=m.group(4))
+    ms = re.search(r"slp=(\d+) bl=(\d+)", cur)
+    orig["slp"] = ms.group(1) if ms else "30"
+    orig["bl"] = ms.group(2) if ms else "200"
     nk = re.search(r"nick=\[(.*?)\]", d.cmd("nick", 0.6))
     orig["nick"] = nk.group(1) if nk else ""
     print("现场：", orig)
@@ -205,6 +249,8 @@ def main():
         run(d, orig)
     finally:
         # 还原：音量/语音时长先回，最后回组号信道（会触发重连）
+        d.cmd("bl " + orig["bl"], 0.4)
+        d.cmd("slp " + orig["slp"], 0.4)
         d.cmd("vol " + orig["vol"], 0.4)
         d.cmd("vlen " + orig["voice"], 0.4)
         d.cmd("chan " + orig["chan"], 0.6)
@@ -554,6 +600,71 @@ def run(d, orig):
     check("K2 fn+d 回到底部后提示消失", npx2 < 30, f"{npx2}px@96..112")
 
     d.cmd("clear", 0.4)
+
+    # ══════════════ L 息屏省电 ══════════════
+    # 真实用法是「桌上挂着等消息」，整天全亮既费电又烧屏。三条必须成立：
+    # 到点真的熄、按键真能点亮、收到消息自己亮。抓图看不出熄没熄
+    # （画的是帧缓冲，背光关了照样有内容），只能问固件的 disp 行。
+    d.cmd("slp 2", 0.4)
+    time.sleep(2.6)
+    sd = d.cmd("stat", 0.6)
+    check("L1 到点自动熄屏", "dim=1" in sd, grab(sd, "disp "))
+    # 串口注入不吞按键（真键盘那一下是"只唤醒"，见 onKey 注释）：
+    # 这条同时证明「点亮」和「不吞」两件事，避免"屏幕亮了但按不出字"
+    d.key("a", 0.6)
+    sd = d.cmd("stat", 0.6)
+    tt = d.inp()
+    check("L2 串口注入能点亮屏幕", "dim=0" in sd, grab(sd, "disp "))
+    check("L3 点亮的同一下按键进输入框", bool(tt) and tt[0] == "a", str(tt))
+    d.clear_input()
+
+    d.cmd("slp 0", 0.4)                   # 0 = 永不熄屏
+    time.sleep(2.6)
+    sd = d.cmd("stat", 0.6)
+    check("L4 slp=0 时不熄屏", "dim=0" in sd and "slp=0s" in sd, grab(sd, "disp "))
+
+    d.cmd("dim 1", 0.5)                   # 手动熄/亮（点屏用；带参数所以可补发）
+    sd = d.cmd("stat", 0.6)
+    dim_on = "dim=1" in sd
+    d.cmd("dim 0", 0.5)
+    sd = d.cmd("stat", 0.6)
+    check("L5 dim 手动熄屏与点亮", dim_on and "dim=0" in sd,
+          f"熄={dim_on} 亮后={grab(sd, 'disp ')}")
+
+    # 收到消息要自己亮：看不见的通知等于没通知
+    d.cmd("slp 2", 0.4)
+    time.sleep(2.6)
+    sd = d.cmd("stat", 0.5)
+    lit_before = "dim=1" in sd
+    r = d.cmd("vfake", 1.0)
+    if "忙" in r:
+        time.sleep(1.2)
+        d.cmd("vfake", 1.0)
+    sd = d.cmd("stat", 0.7)
+    check("L6 息屏时收到消息自动点亮", lit_before and "dim=0" in sd,
+          f"熄屏={lit_before} 收到后={grab(sd, 'disp ')}")
+
+    # 设置页正在输组号时不息屏：一组数字没按完屏幕黑了，
+    # 唤醒那一下是吞掉的，敲的第一个数字就丢了。
+    d.cmd("slp 2", 0.4)
+    d.cmd("page 1", 0.4)                  # page 1 会把选中行归零（组号）
+    d.key("ENTER", 0.6)                   # 进入组号数字编辑
+    sd = d.cmd("stat", 0.6)
+    editing = "edit=1" in sd              # 先确认真的进了编辑态，否则下面测的不是这回事
+    time.sleep(2.6)
+    sd = d.cmd("stat", 0.6)
+    check("L8 设置页输入中不熄屏", editing and "dim=0" in sd,
+          f"编辑={editing} {grab(sd, 'disp ')}")
+    d.key("DEL", 0.5)                     # 退出编辑，回浏览
+    d.cmd("page 0", 0.4)
+
+    d.cmd("bl 60", 0.4)                   # 亮度可调，熄屏后按新值恢复
+    sd = d.cmd("stat", 0.6)
+    check("L7 亮度可调（bl 60）", "bright=60" in sd, grab(sd, "disp "))
+    d.cmd("bl " + orig["bl"], 0.4)
+    d.cmd("slp " + orig["slp"], 0.4)
+    d.cmd("clear", 0.4)
+    d.cmd("tclr", 0.3)
 
     # ══════════════ H 边界 ══════════════
     d.cmd("clear", 0.5)

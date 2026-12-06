@@ -32,7 +32,19 @@ def poll(s, c, wait=0.8, tries=2):
     for _ in range(tries):
         t = dev.send(s, c, wait)
         if t.strip():
-            return t
+            # USB CDC 的输出是分片到达的，一次 read_all 常常只拿到前半截
+            # （实测 stat 读到 244/300 字节，`mbox n=` / `scan=` 那行丢失）。
+            # 继续读到「安静 0.12 秒」为止。
+            buf, last = "", time.time()
+            while time.time() - last < 1.0:
+                time.sleep(0.03)
+                chunk = s.read_all().decode("utf-8", "replace")
+                if chunk:
+                    buf += chunk
+                    last = time.time()
+                elif time.time() - last > 0.12:
+                    break
+            return t + buf
     return ""
 
 
