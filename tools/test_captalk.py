@@ -179,18 +179,23 @@ class Dev:
         self.cmd("iclr", 0.3)
 
     def restart(self, settle=2.4):
-        """硬复位（EN 拉低再放）并重连串口。持久化用例要靠它验证。"""
+        """真重启并重连串口。持久化用例全靠它。
+
+        ⚠ 原来只翻 DTR 拉 EN 复位，在 ESP32-S3 原生 USB-CDC 上**时灵时不灵**；
+        不灵的时候设备根本没重启，「重启后历史还在」之类的断言是假通过
+        （值本来就在内存里）。现在先发固件的 `reboot`，再重连；
+        串口重枚举期间读不到任何东西，所以要等 settle。"""
         try:
-            self.ser.dtr = True
-            time.sleep(0.15)
-            self.ser.dtr = False
+            self.ser.write(b"reboot\n")
+            self.ser.flush()
         except Exception:
             pass
+        time.sleep(0.25)               # 固件那边 delay(120) 后才 ESP.restart()
         try:
             self.ser.close()
         except Exception:
             pass
-        time.sleep(0.6)
+        time.sleep(0.8)
         self.ser = dev.open_port(settle)
         self.drain("", 1.0)
 
@@ -741,6 +746,46 @@ def run(d, orig):
           str(items))
     st = d.cmd("stat", 0.9)
     check("I3 重启后自动上线", "up=1" in st)
+    # 先证明"真的重启了"：uptime 回到个位数。原来靠翻 DTR 复位，
+    # 在 USB-CDC 上时灵时不灵 —— 不灵的时候 I1/I2 其实是读内存，假通过。
+    up = re.search(r"uptime=(\d+)s", st)
+    check("I4 确实是重启（uptime 归零）", bool(up) and int(up.group(1)) < 15,
+          f"uptime={up.group(1) + 's' if up else '?'}")
+
+    # ══════════════ M 草稿持久化 ══════════════
+    # 「离线 · 存草稿，上线自动发」原来只活在内存里 —— 一关机草稿就没了。
+    # 而"没网是常态"正是这个固件的定位：写完关机，第二天那条字凭空消失。
+    d.cmd("clear", 0.5)
+    d.cmd("off", 0.8)
+    d.cmd("send 关机前写好的草稿", 0.8)
+    st = d.cmd("stat", 0.8)
+    check("M1 离线发一条 = 进发件箱（pending=1）", "pending=1" in st, grab(st, "out "))
+    print("   等 12 秒让草稿落盘……")
+    time.sleep(12)
+    d.restart(2.8)
+    st = d.cmd("stat", 1.0)
+    check("M2 重启后草稿还在（没丢）", "pending=1" in st, grab(st, "out "))
+    items, n = d.mbox()
+    check("M3 重启后历史里也还留着那句",
+          n == 1 and items[0][2] == "关机前写好的草稿", str(items))
+    # 上线后自动发出去：self 1 让帧自己回来当 ACK（单机没有第二台）
+    d.cmd("self 1", 0.5)
+    d.cmd("en", 1.0)
+    d.cmd("outretry", 0.6)               # 失败退避可能是 20 秒，别等
+    time.sleep(2.5)
+    st = d.cmd("stat", 0.9)
+    check("M4 上线后草稿自动发出（pending=0）", "pending=0" in st, grab(st, "out "))
+    d.cmd("self 0", 0.5)
+    # 清空历史要连草稿一起清：否则"清空"之后还有几条没气泡的草稿偷偷发出去
+    d.cmd("off", 0.7)
+    d.cmd("send 会被清掉的草稿", 0.7)
+    print("   等 12 秒让新草稿落盘……")
+    time.sleep(12)
+    d.cmd("clear", 0.6)
+    d.restart(2.8)
+    st = d.cmd("stat", 1.0)
+    check("M5 清空历史把草稿也清掉了", "pending=0" in st and "out n=0" in st,
+          grab(st, "out "))
 
 
 if __name__ == "__main__":

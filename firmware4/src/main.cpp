@@ -130,6 +130,7 @@ static bool toastActive();
 static void drawToast(int y);
 static void beep(float hz, uint32_t ms);
 static void sendBeacon();
+static int  outNew(uint8_t kind, const char* t, size_t n);   // 草稿落盘要用（见 outLoad）
 
 /* 新消息提示音开关。放在 NVS（`captalk`/`snd`），默认开。
  * 不占设置页位置——那页 6 行已经排满了，再加一行就压到提示行。 */
@@ -198,6 +199,7 @@ static int s_curOut = -1;
 static uint32_t s_prevOk = 0, s_prevFail = 0;
 static bool     s_msgsDirty = false;     // 有未落盘的消息变更
 static uint32_t s_lastMsgAt  = 0;        // 最后一次变更的时刻（落盘节流用）
+static bool     s_outDirty  = false;     // 发件箱有未落盘的变更（草稿）
 
 static Msg* msgNew(bool mine, uint16_t src, uint8_t kind, uint32_t msgId,
                    const char* text, size_t n, int8_t outIdx) {
@@ -274,6 +276,75 @@ static void msgsLoad() {
   s_msgsDirty = false;                          // 刚读出来的不用再写回去
   s_dirty = true;
   Serial.printf("msgs 载入 %d 条\n", n);
+}
+
+// ---- 草稿持久化 ----
+/* 发件箱原来只活在内存里：「离线 · 存草稿，上线自动发」听着很好，
+ * 可一关机草稿就没了 —— 而"没网是常态"正是这个固件的定位，
+ * 写完消息随手关机/没电，第二天开机那条字就凭空消失了。
+ *
+ * 只存**没发出去的**（PENDING / FAIL）。已发出的不存：它们已经进了历史
+ * （msgs 那份），再存一遍重启后就会重复发一次。
+ * 节流 10 秒（和 msgs 同一套理由：NVS 擦写寿命），但发送成功要立刻重写 ——
+ * 否则重启会把"已经发出的那条"当成草稿再发一遍。 */
+static constexpr int kDiskOutSize = 154;
+struct DiskOut {
+  uint8_t  kind;
+  uint8_t  reserved;
+  uint16_t len;
+  char     text[kDiskOutSize - 4];      // 150
+};
+
+static void outSave();
+
+static void outSave() {
+  DiskOut d[kOutSlots];
+  int n = 0;
+  for (int i = 0; i < kOutSlots; i++) {
+    const Out& o = s_out[i];
+    if (!o.used || o.state == OS_DONE) continue;
+    d[n] = DiskOut{};
+    d[n].kind = o.kind;
+    size_t c = strlen(o.text);
+    if (c > sizeof(d[n].text) - 1) c = sizeof(d[n].text) - 1;
+    memcpy(d[n].text, o.text, c);
+    d[n].len = (uint16_t)c;
+    if (++n >= kOutSlots) break;
+  }
+  /* 没有草稿就删掉这个 key：`remove` 比写一条空 blob 干净，
+   * 也不会让"草稿数"统计读到 0 长度记录。 */
+  if (n) s_prefs.putBytes("out", d, (size_t)n * sizeof(DiskOut));
+  else   s_prefs.remove("out");
+  s_outDirty = false;
+}
+
+static void outLoad() {
+  DiskOut d[kOutSlots];
+  size_t got = s_prefs.getBytes("out", d, sizeof d);
+  const int n = (int)(got / sizeof(DiskOut));
+  if (n <= 0) return;
+  int loaded = 0;
+  for (int i = 0; i < n && i < kOutSlots; i++) {
+    d[i].text[sizeof(d[i].text) - 1] = 0;      // 存坏了也要能安全用
+    if (!d[i].text[0]) continue;
+    const int idx = outNew(d[i].kind, d[i].text, strlen(d[i].text));
+    if (idx < 0) break;                        // 发件箱满，剩下的下次开机再说
+    /* 把历史里"同一句、还没挂上发件箱"的那条气泡重新接回去，
+     * 否则重启后气泡没有 . / v / ! 状态点，用户看不出还在排队。
+     * 匹配靠文本相等 —— 重复的同一句话只会配到最老的那条未挂载的，
+     * 顺序上是对的（草稿是按发送顺序存的）。 */
+    for (int back = kMsgSlots - 1; back >= 0; --back) {
+      const int mi = (s_msgPos - 1 - back + kMsgSlots * 2) % kMsgSlots;
+      Msg& m = s_msgs[mi];
+      if (!m.used || !m.mine || m.out >= 0) continue;
+      if (strcmp(m.text, s_out[idx].text)) continue;
+      m.out = (int8_t)idx;
+      break;
+    }
+    ++loaded;
+  }
+  s_outDirty = false;                          // 刚读出来的不用再写
+  Serial.printf("out 载入 %d 条草稿\n", loaded);
 }
 
 // ================================================================ 协议
@@ -470,6 +541,9 @@ static void pumpOut(uint32_t now) {
       s_out[s_curOut].state = OS_DONE;
       s_curOut = -1;
       s_dirty = true;
+      /* 立刻重写草稿表：晚 10 秒的话，这期间一重启就会把"已经发出去的"
+       * 当成草稿再发一遍（对方会收到重复消息）。 */
+      outSave();
     } else if (st.txFails > s_prevFail) {
       s_out[s_curOut].state = OS_FAIL;
       /* 没看到对端时别每 5 秒硬发一次：对方关机/不在范围内的话，
@@ -478,6 +552,7 @@ static void pumpOut(uint32_t now) {
       s_out[s_curOut].nextTry = now + (peerOn ? 5000 : 20000);
       s_curOut = -1;
       s_dirty = true;
+      s_outDirty = true;                // 漏一句都得存，重启继续排队
     }
   }
   s_prevOk = st.txMsgs;
@@ -517,6 +592,7 @@ static bool queueText(uint8_t kind, const char* t, size_t n) {
   }
   int i = outNew(kind, t, n);
   if (i < 0) { toast("发件箱满（16 条）", cfg::DANGER); return false; }
+  s_outDirty = true;
   msgNew(true, s_selfId, kind, 0, t, n, (int8_t)i);
   if (!online) toast("离线 · 存草稿，上线自动发", cfg::WARN);
   return true;
@@ -1482,6 +1558,19 @@ static void cmdStat() {
   Serial.printf("set sel=%d edit=%d page=%d\n", s_setSel, (int)s_setEdit, s_page);
   /* 电量：状态栏只有 4 根小柱子，看不出"一小时掉了多少"。
    * 挂机耐久测试靠这一行算续航 —— 电压比百分比细，掉一格电之前先看到 mV 在走。 */
+  {
+    int used = 0, pend = 0;
+    for (int i = 0; i < kOutSlots; i++) {
+      if (!s_out[i].used) continue;
+      ++used;
+      if (s_out[i].state == OS_PENDING || s_out[i].state == OS_SENDING ||
+          s_out[i].state == OS_FAIL) ++pend;
+    }
+    Serial.printf("out n=%d pending=%d\n", used, pend);
+  }
+  /* 开机多久：验收脚本靠它确认"重启"是真的重启了 —— 翻 DTR 那套在
+   * USB-CDC 上时灵时不灵，不灵的时候持久化断言全是假通过。 */
+  Serial.printf("uptime=%lus\n", (unsigned long)(millis() / 1000));
   Serial.printf("batt %d%% %ldmV chg=%d\n", ui::battery(),
                 (long)M5.Power.getBatteryVoltage(), (int)M5.Power.isCharging());
 }
@@ -1653,6 +1742,22 @@ static void handle(char* line) {
       }
     }
     Serial.printf("bl=%u dim=%d\n", (unsigned)s_bright, (int)s_dimmed);
+  } else if (!strcmp(line, "reboot")) {
+    /* 真重启。验收脚本原来靠翻转 DTR 复位，那个在 ESP32-S3 原生 USB-CDC 上
+     * 时灵时不灵 —— 不灵的时候"重启后 XXX 还在"的断言全是假通过
+     * （设备根本没重启，值当然还在内存里）。 */
+    Serial.println("reboot");
+    Serial.flush();
+    delay(120);
+    ESP.restart();
+  } else if (!strcmp(line, "outretry")) {
+    /* 把失败的草稿立刻标成"可以重试"。
+     * 失败退避是按「有没有看到对端」算的（5 秒 / 20 秒），验收脚本等不起
+     * 20 秒；也顺手给了个"我现在就想再试一次"的口子。 */
+    int n = 0;
+    for (int i = 0; i < kOutSlots; i++)
+      if (s_out[i].used && s_out[i].state == OS_FAIL) { s_out[i].nextTry = 0; ++n; }
+    Serial.printf("outretry=%d\n", n);
   } else if (!strncmp(line, "dim", 3)) {
     /* 立刻进/出息屏。带参数是"设成"（幂等，验收脚本可以补发），
      * 不带参数是"切换"（人工点屏用）。 */
@@ -1673,6 +1778,10 @@ static void handle(char* line) {
     memset(s_msgs, 0, sizeof s_msgs);
     s_msgPos = 0; s_scroll = 0; s_curOut = -1;
     memset(s_out, 0, sizeof s_out);
+    /* 草稿也要一起清：用户按"清空历史"是想要干净，留着几条没有气泡的
+     * 草稿在后台排队、过一会儿自己发出去，比不清理还让人困惑。
+     * 立刻重写草稿表（remove blob），否则重启会把它们捞回来。 */
+    outSave();
     s_msgsDirty = true;
     s_lastMsgAt = millis() - 11000;        // 立刻落盘（n=0 → remove blob）
     s_dirty = true;
@@ -1847,6 +1956,7 @@ void setup() {
   s_lastAct = millis();
   protoStart(s_group, s_chan);
   msgsLoad();          // 必须在 protoStart 之后：selfId 定了才认得自己的消息
+  outLoad();           // 草稿在 msgs 之后：要把气泡重新挂上发件箱
 
   Serial.printf("CapTalk %s  ime=%d mem=%uKB\n", cfg::FW_VERSION, (int)imeOk,
                 (unsigned)(esp_get_free_heap_size() / 1024));
@@ -1909,6 +2019,7 @@ void loop() {
 
   // 消息落盘：静默 10 秒才写，一次对话只写一次 NVS（见 msgsSave 注释）
   if (s_msgsDirty && (uint32_t)(now - s_lastMsgAt) > 10000) msgsSave();
+  if (s_outDirty  && (uint32_t)(now - s_lastMsgAt) > 10000) outSave();
 
   while (Serial.available()) {
     char c = (char)Serial.read();
