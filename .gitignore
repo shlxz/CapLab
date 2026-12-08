@@ -22,3 +22,20 @@ shot5/
 
 # Build artifacts
 *.exe
+
+# Never committed (see docs/后续任务清单.md / README)
+# backup/ = 固件备份 + 调试录音，只留本地
+# firmware3/ = CapChat 0.3.4 已封版，从不入库；它的 release 二进制同理
+# passport-oem-factory.bin = 同学做的「书城」UI，不是官方固件，入库会被误认
+backup/
+firmware3/
+release/capchat-*/
+release/passport-oem-factory.bin
+
+# Cross-platform / Python caches
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
