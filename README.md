@@ -1,6 +1,6 @@
 # CAP LAB — firmware for the M5Stack Cardputer ADV
 
-> **现役在研：CapTalk 0.1.28 / 0.3.80**（Cardputer ↔ AI Passport 双机对讲，见下文 CapTalk 一节）。
+> **现役在研：CapTalk 0.1.29 / 0.3.81**（Cardputer ↔ AI Passport 双机对讲，见下文 CapTalk 一节）。
 > CapLab 2.0.1 已封版，保留作 Unit 工具箱与实现参考；本 README 下半部分仍是它的文档。
 
 [发布包（v2.0.1）](release/2.0.1/README.md) ｜ [2.0 发布说明](docs/2.0.0-发布说明.md) ｜ [1.5.1 开发笔记](firmware/README.md) ｜ [Cap CC1101 接入指南](docs/CC1101接入指南.md)
@@ -68,8 +68,8 @@ python tools/regress.py           # regression suite over one serial connection
 
 ## CapTalk — the other two firmwares
 
-`firmware4/` (Cardputer ADV, 0.1.28) and `firmware5/` (FoloToy AI Passport / ESP32-C3,
-0.3.80) are a **pair**: same protocol + fragmentation layer (`src/link/frag.*` is one
+`firmware4/` (Cardputer ADV, 0.1.29) and `firmware5/` (FoloToy AI Passport / ESP32-C3,
+0.3.81) are a **pair**: same protocol + fragmentation layer (`src/link/frag.*` is one
 file kept in sync), different hardware. They do ESP-NOW chat, quick phrases and
 **push-to-talk voice over radio** (3 s / 24 KB μ-law per message).
 
@@ -91,7 +91,7 @@ they persist in NVS and are resent when the peer comes back.
 | [docs/CapTalk-加密配对.md](docs/CapTalk-加密配对.md) | pairing UX, why the crypto lives above ESP-NOW, what it does *not* protect against |
 | [docs/对讲验收报告-0.3.73.md](docs/对讲验收报告-0.3.73.md) | what works, 8 real bugs found and fixed, speaker frequency response, known limits |
 | [docs/验收总表.md](docs/验收总表.md) | last full acceptance run (generated) |
-| [release/captalk-passport-0.3.80/README.md](release/captalk-passport-0.3.80/README.md) | how to flash, which of the two bins to pick |
+| [release/captalk-passport-0.3.81/README.md](release/captalk-passport-0.3.81/README.md) | how to flash, which of the two bins to pick |
 
 | Text with retry mark | Voice + peer nickname |
 |---|---|
@@ -108,13 +108,15 @@ python tools/passport_accept_all.py --host-only    # no boards needed, ~3 s
 python tools/passport_accept_all.py --with-soak --soak-minutes 20   # + long soak
 ```
 
-> **Known hardware issue on this Passport unit.** The board receives fine (−36 dBm, better
-> than the Cardputer) but transmits almost nothing: `esp_now_send` returns `ESP_OK`, the
-> send callback reports `ESP_NOW_SEND_FAIL`, and a promiscuous sniffer sees zero frames from
-> its MAC. A SoftAP beacon — which shares the same PA/FEM but not the ESP-NOW path — is also
-> invisible to a scan, so the fault is in the PHY transmit side, not the protocol. Stages
-> **L1 / L2 / C1 / S1** need Passport→Cardputer and are blocked on it; everything else passes.
-> Full evidence chain in [docs/对讲验收报告-0.3.73.md](docs/对讲验收报告-0.3.73.md) §10.
+> **One Passport unit had an intermittent transmit fault — it is currently working.**
+> For a few hours it received fine (−36 dBm, better than the Cardputer) but transmitted
+> almost nothing: `esp_now_send` returned `ESP_OK` while the send callback reported
+> `ESP_NOW_SEND_FAIL`, a promiscuous sniffer saw zero frames from its MAC, and even a
+> SoftAP beacon was invisible to a scan — i.e. below ESP-NOW, in the PHY transmit path.
+> It survived old-firmware bisection, channel/power/calibration/NVS resets and a deep-sleep
+> power cycle, then cleared after a full reflash. **Root cause not identified**, so treat it
+> as intermittent rather than fixed: if `stat` shows `txok` stuck at 0 with `txfail` climbing,
+> work through [docs/对讲验收报告-0.3.73.md](docs/对讲验收报告-0.3.73.md) §10 before blaming code.
 
 ## Repository layout
 
@@ -126,8 +128,8 @@ firmware2/    CapLab 2.0.1 — Unit toolkit, final release
    src/apps/    one file per home cell
    src/legacy/  CC1101 and NFC drivers ported from 1.5.1 unchanged
 firmware3/    CapChat 0.3.4 — WiFi LLM chat client (never committed)
-firmware4/    CapTalk 0.1.28 — Cardputer side of the intercom
-firmware5/    CapTalk Passport 0.3.80 — ESP32-C3 intercom (no PSRAM)
+firmware4/    CapTalk 0.1.29 — Cardputer side of the intercom
+firmware5/    CapTalk Passport 0.3.81 — ESP32-C3 intercom (no PSRAM)
 captalk-py/   protocol reference implementation in Python (51 conformance checks)
 tools/        CapTalk: dev.py, passport_dev.py, passport_accept_all.py,
                        passport_verify_image.py, flash_passport.py,
