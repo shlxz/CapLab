@@ -63,6 +63,47 @@ python tools/make_cover.py        # 1600x900 store cover from real screenshots
 python tools/regress.py           # 18 checks over one serial connection
 ```
 
+## CapTalk — the other two firmwares
+
+`firmware4/` (Cardputer ADV, 0.1.28) and `firmware5/` (FoloToy AI Passport / ESP32-C3,
+0.3.80) are a **pair**: same protocol + fragmentation layer (`src/link/frag.*` is one
+file kept in sync), different hardware. They do ESP-NOW chat, quick phrases and
+**push-to-talk voice over radio** (3 s / 24 KB μ-law per message).
+
+**Two security modes, both available.** Out of the box they talk in cleartext —
+plug in and it works, no pairing step. Set the same 6-digit code on both sides and
+every fragment is encrypted with AES-128-CCM\* at the application layer (the 8-byte
+header stays cleartext so receivers can still filter by group without decrypting).
+Cost is 4% more airtime (121 → 126 fragments for a 3 s voice clip). Setting the code
+to `0` goes back to cleartext — no reflash.
+
+**Voice is not queued.** If a clip can't get through, it is dropped rather than retried
+forever: a stuck clip must never block the next recording. Text drafts are the opposite —
+they persist in NVS and are resent when the peer comes back.
+
+| Read | Why |
+|---|---|
+| [docs/CapTalk-加密配对.md](docs/CapTalk-加密配对.md) | pairing UX, why the crypto lives above ESP-NOW, what it does *not* protect against |
+| [docs/对讲验收报告-0.3.73.md](docs/对讲验收报告-0.3.73.md) | what works, 8 real bugs found and fixed, speaker frequency response, known limits |
+| [docs/验收总表.md](docs/验收总表.md) | last full acceptance run (generated) |
+| [release/captalk-passport-0.3.80/README.md](release/captalk-passport-0.3.80/README.md) | how to flash, which of the two bins to pick |
+
+One command reproduces every piece of evidence (12 stages, ~25 min, writes the table):
+
+```bash
+python tools/passport_accept_all.py                # boards auto-detected by asking `ver`
+python tools/passport_accept_all.py --host-only    # no boards needed, ~3 s
+python tools/passport_accept_all.py --with-soak --soak-minutes 20   # + long soak
+```
+
+> **Known hardware issue on this Passport unit.** The board receives fine (−36 dBm, better
+> than the Cardputer) but transmits almost nothing: `esp_now_send` returns `ESP_OK`, the
+> send callback reports `ESP_NOW_SEND_FAIL`, and a promiscuous sniffer sees zero frames from
+> its MAC. A SoftAP beacon — which shares the same PA/FEM but not the ESP-NOW path — is also
+> invisible to a scan, so the fault is in the PHY transmit side, not the protocol. Stages
+> **L1 / L2 / C1 / S1** need Passport→Cardputer and are blocked on it; everything else passes.
+> Full evidence chain in [docs/对讲验收报告-0.3.73.md](docs/对讲验收报告-0.3.73.md) §10.
+
 ## Repository layout
 
 ```
@@ -72,8 +113,13 @@ firmware2/    CapLab 2.0   — Unit toolkit (this release)
    src/hal/     grove port arbiter + drivers (env3, tof, ir)
    src/apps/    one file per home cell
    src/legacy/  CC1101 and NFC drivers ported from 1.5.1 unchanged
-tools/        dev.py (serial), regress.py, release.py, make_cover.py
-docs/         plan, hardware verification report, release notes
+firmware3/    CapChat 0.3.4 — WiFi LLM chat client (never committed)
+firmware4/    CapTalk 0.1.28 — Cardputer side of the intercom
+firmware5/    CapTalk Passport 0.3.80 — ESP32-C3 intercom (no PSRAM)
+tools/        dev.py, regress.py, release.py, make_cover.py,
+              passport_accept_all.py, passport_link2_test.py, passport_soak.py,
+              passport_verify_image.py, passport_dev.py
+docs/         plan, hardware verification report, release notes, acceptance reports
 release/      packaged binaries per version
 ```
 

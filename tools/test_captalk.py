@@ -249,6 +249,10 @@ def main():
     d.cmd("iclr", 0.3)
     d.cmd("page 0", 0.3)
     d.cmd("dtest 0", 0.3)
+    # `self 1`（自环）是个**会留在板子里的运行态**：它把每条发出去的帧注回接收路径，
+    # 于是消息会同时以 me / rx 两份入历史，D1/H2/I1 全红。上一轮（人或脚本）只要
+    # 忘了关，这一轮就从头错到尾 —— 开场必须显式复位，别假设现场是干净的。
+    d.cmd("self 0", 0.3)
 
     try:
         run(d, orig)
@@ -478,6 +482,11 @@ def run(d, orig):
     # 如果连 BEACON 都丢掉，用户就看不到任何迹象，只能瞎猜为什么不通。
     # 注意用「当前组号+1」：E 组已经把组号改成 555 了，硬写 555 就成了同组
     g_now = int(re.search(r"group=(\d+)", d.cmd("cfg", 0.7)).group(1))
+    # 先清掉对端状态：现场可能真的有一台同组设备（比如另一台在跑联调），
+    # 那 `peer` 就不是 none，J3 会红 —— 而它要验的是"别组 BEACON 不进 peer"，
+    # 不是"这台机器现在没有对端"。off/on 会清 s_peerAt，是唯一的重置口子。
+    d.cmd("off", 0.6)
+    d.cmd("en", 1.0)
     d.cmd(f"bfake {g_now + 1}", 0.9)      # 别组
     st_o = d.cmd("stat", 0.7)
     check("J3 别组的 BEACON 被识别（但不当作对端）",
