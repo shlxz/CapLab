@@ -87,6 +87,11 @@ struct Frame {
   int  ttl()     const { return ttlOf(flags); }
   bool bcast()   const { return (flags & F_BROADCAST) != 0; }
   bool needAck() const { return (flags & F_NEEDACK) != 0; }
+  /* body 是否已加密。
+   * 只检查这一个位，**不看本机配置** —— 接收端要先知道"这片是加密的还是明文的"
+   * 才能判断自己该不该解开。模式不符时由分片层记 cryptMismatch 后丢弃，
+   * 绝不允许"本机没开加密就照收密文"（那就等于降级攻击）。 */
+  bool crypt()   const { return (flags & F_CRYPT) != 0; }
 };
 
 /* 解析。返回 false 表示不是本协议的合法帧（magic 错 / 太短 / 长度对不上）。

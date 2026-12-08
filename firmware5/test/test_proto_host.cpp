@@ -258,23 +258,31 @@ static void peerMsg(uint32_t msgId, uint16_t src, uint8_t kind,
   benchMsg(msgId, src, kind, data, n, &((Peer*)user)->bench);
 }
 
-/* 跑一条消息的完整往返。返回是否成功、以及收发统计。 */
+/* 跑一条消息的完整往返。返回是否成功、以及收发统计。
+ * codeA/codeB 是两端的配对码（0 = 明文）。给默认值，老调用一行都不用改。 */
 struct OneRun {
   bool ok = false;
   bool contentOk = false;
   uint32_t rounds = 0;
   uint32_t txFrags = 0, ackSent = 0, delivered = 0;
+  uint32_t mismatch = 0, cryptBad = 0;   // B 侧的两个加密计数
 };
 
-static OneRun runOne(size_t bytes, int lossPermille, uint32_t seed, bool verbose = false) {
+static OneRun runOne(size_t bytes, int lossPermille, uint32_t seed,
+                     bool verbose = false, uint32_t codeA = 0, uint32_t codeB = 0) {
   OneRun res;
   Peer pa, pb;
   pa.sim.loss = pb.sim.loss = lossPermille;
   pa.sim.r = seed; pb.sim.r = seed ^ 0x5A5A5A5A;
 
   frag::Link a, b;
-  a.init(peerTx, nullptr, &pa, 0x1234, 427);
-  b.init(peerTx, peerMsg, &pb, 0x5678, 427);
+  /* 容量按真机给：Passport 的 RX_CAP = 24000+1024，maxMsg = 24000+64。
+   * 原来这里走默认 8192，所以 3 秒语音（24004B）在主机上根本发不出去 ——
+   * "主机全绿但真机丢语音" 就是这么来的。 */
+  a.init(peerTx, nullptr, &pa, 0x1234, 427, 25024, 24064);
+  b.init(peerTx, peerMsg, &pb, 0x5678, 427, 25024, 24064);
+  if (codeA) a.setPasscode(codeA);
+  if (codeB) b.setPasscode(codeB);
 
   // 造数据：不是全 0，免得"看内容一致"没意义
   std::vector<uint8_t> src(bytes);
@@ -300,6 +308,8 @@ static OneRun runOne(size_t bytes, int lossPermille, uint32_t seed, bool verbose
   res.txFrags = a.stats().txFrags;
   res.ackSent = b.stats().ackSent;
   res.delivered = pa.sim.delivered + pb.sim.delivered;
+  res.mismatch = b.stats().cryptMismatch;
+  res.cryptBad = b.stats().cryptBad;
 
   if (verbose) {
     printf("    发送 %u 片（含重传），投递 %u 帧，回 ACK %u，轮数 %u\n",
@@ -403,6 +413,10 @@ static void testRelay() {
   b.init(peerTx, peerMsg, &pb, 0xBBBB, 427);
   c.init(peerTx, peerMsg, &pc, 0xCCCC, 427);
   d.init(peerTx, nullptr, &pd, 0xDDDD, 427);
+  /* 中继现在**默认关闭**（两台设备时互相转发只会把空口打爆，见 frag.h）。
+   * 这一组用例验的是"三台多跳"这条路径本身，所以显式打开 ——
+   * 默认值改了不等于协议坏了，关系要分清。 */
+  a.setRelay(true); b.setRelay(true); c.setRelay(true); d.setRelay(true);
 
   uint8_t body[3] = {'h', 'i', '!'};
   a.send(proto::K_TEXT, body, 3, 0);
@@ -501,6 +515,98 @@ static void testFragEdges() {
   }
 }
 
+// ================================================================ 9. 加密接缝
+/* 加密层自己已经在 test_crypto_host.cpp 里验过向量了。
+ * 这里要验的是**接缝**：分片偏移、total、msgLen 全都跟着 chunk 从 200 变 192，
+ * 这些地方错一个字节，现象就是"语音能收到但听起来像被剪了一小截"，
+ * 靠耳朵几乎不可能定位。所以判据只有一条：解出来的字节和原文一模一样。 */
+static void testCrypt() {
+  printf("\n=== 9. 分片层 + 加密（接缝）===\n");
+
+  // ---- 短消息：1 片 vs 2 片
+  {
+    auto p = runOne(200, 0, 11);
+    auto c = runOne(200, 0, 11, false, 123456, 123456);
+    check("加密 200B 收齐", c.ok);
+    check("加密 200B 内容一致", c.contentOk);
+    check("加密 200B 要 2 片（192 + 8）", c.txFrags == 2);
+    check("同样 200B 明文只要 1 片", p.txFrags == 1);
+  }
+
+  // ---- 3 秒语音整条（真机上就是这条最容易出问题）
+  {
+    const size_t voice = 24004;                 // 24000 μ-law + 4 字节头
+    auto p = runOne(voice, 0, 12, true);
+    auto c = runOne(voice, 0, 12, false, 123456, 123456);
+    check("明文 24004B 收齐且内容一致", p.ok && p.contentOk);
+    check("明文 24004B = 121 片", p.txFrags == 121);
+    check("加密 24004B 收齐且内容一致", c.ok && c.contentOk);
+    check("加密 24004B = 126 片（多 5 片 = +4.1%）", c.txFrags == 126);
+  }
+
+  // ---- 加密 + 10% 丢包：仍然要靠重传收齐
+  {
+    auto c = runOne(24004, 100, 13, true, 123456, 123456);
+    check("加密 + 10% 丢包 收齐且内容一致", c.ok && c.contentOk);
+    check("确实触发了重传（片数 > 126）", c.txFrags > 126);
+  }
+
+  /* ---- 模式不一致：两端屏幕都显示在线，却一条消息都出不来。
+   * 这是加密功能上线后最可能被用户踩到的坑（"我给一台设了码"），
+   * 所以必须有一条判据把它和"空口没通"区分开。 */
+  {
+    auto m = runOne(500, 0, 14, false, 123456, 0);
+    check("一端加密一端明文：收不到", !m.ok);
+    check("记的是 cryptMismatch，不是 dropped", m.mismatch > 0);
+    check("没有把密文当明文解出来", m.cryptBad == 0);
+
+    auto n = runOne(500, 0, 15, false, 0, 123456);
+    check("反向不一致（明文发、加密收）也收不到", !n.ok);
+    check("反向也记 cryptMismatch", n.mismatch > 0);
+  }
+
+  // ---- 模式一致但配对码打错：tag 全部校验失败
+  {
+    auto d = runOne(500, 0, 16, false, 123456, 654321);
+    check("配对码不同：收不到", !d.ok);
+    check("记 cryptBad（tag 不符）", d.cryptBad > 0);
+    check("不会误记成模式不一致", d.mismatch == 0);
+  }
+
+  // ---- setPasscode 语义
+  {
+    Peer p;
+    frag::Link l;
+    l.init(peerTx, nullptr, &p, 0x1234, 427);
+    check("默认是明文直通", !l.cryptOn() && l.passcode() == 0);
+    check("设 0 不报变化（幂等）", l.setPasscode(0) == false);
+    check("设码返回 true", l.setPasscode(123456) == true);
+    check("同一码不重复生效", l.setPasscode(123456) == false);
+    check("passcode 原样保留", l.passcode() == 123456 && l.cryptOn());
+    l.setPasscode(1123456);
+    check("7 位码按 6 位取模", l.passcode() == 123456);
+    l.setPasscode(0);
+    check("清码回到明文", !l.cryptOn() && l.passcode() == 0);
+  }
+
+  /* ---- 切换模式必须掐掉在飞的 tx。
+   * 不掐的话：cursor 是按旧 total(200 一片) 走到头的，换成 192 之后
+   * 同一个 cursor 指到的是完全不同的偏移，会读到 txData_ 外面去。 */
+  {
+    Peer p;
+    frag::Link a;
+    a.init(peerTx, nullptr, &p, 0x1234, 427, 25024, 24064);
+    std::vector<uint8_t> v(24004, 0x5A);
+    a.send(proto::K_TEXT, v.data(), v.size(), 0);
+    a.tick(1);
+    check("大消息发出后确实在忙", a.busy());
+    a.setPasscode(123456);
+    check("切换加密会掐掉在飞的 tx", !a.busy());
+    check("切完之后还能正常发新的一条",
+          a.send(proto::K_TEXT, v.data(), v.size(), 10) >= 0);
+  }
+}
+
 // ================================================================ main
 int main() {
   setbuf(stdout, nullptr);   // 崩溃时也要看到停在哪个用例
@@ -509,6 +615,7 @@ int main() {
   testFrag();
   testRelay();
   testFragEdges();
+  testCrypt();
 
   printf("\n================================\n");
   printf("通过 %d，失败 %d\n", g_pass, g_fail);
