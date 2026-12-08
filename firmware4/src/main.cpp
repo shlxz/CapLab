@@ -13,6 +13,9 @@
  */
 #include <M5Cardputer.h>
 #include <Preferences.h>
+#include <WiFi.h>          // 诊断：wifiscan
+#include <esp_wifi.h>      // 诊断：sniff（混杂模式抓包）
+#include <esp_system.h>     // esp_random()：生成配对码
 #include <cmath>
 #include <cstdarg>
 #include <cstring>
@@ -62,6 +65,29 @@ static uint16_t s_lastVoiceDur = 0;
  * 没有这个的话，发消息要傻等 3~5 轮重传（约 1.5 秒）才肯报失败。 */
 static uint32_t s_peerAt = 0;
 /* 扫信道找对端：0 = 没在扫，1..13 = 当前停在哪个信道 */
+/* ── 诊断：混杂模式抓包 ───────────────────────────────
+ * 它绕开 ESP-NOW，直接看空口上的 802.11 帧。用来分辨
+ * 「对端根本没发」和「发了但本机的 ESP-NOW 收不到」——
+ * 这两件事在 rx=0 这个现象上完全一样。 */
+static volatile uint32_t s_snAll = 0, s_snHit = 0, s_snBeacon = 0, s_snAct = 0;
+static uint8_t s_snMac[6] = {0};
+
+static void sniffCb(void* buf, wifi_promiscuous_pkt_type_t type) {
+  (void)type;
+  const wifi_promiscuous_pkt_t* p = (const wifi_promiscuous_pkt_t*)buf;
+  const uint8_t* d = p->payload;
+  const int n = p->rx_ctrl.sig_len;
+  s_snAll++;
+  if (n < 24) return;
+  const uint8_t fc = d[0];
+  /* ESP-NOW 的载体是 802.11 **Action 管理帧**（fc=0xD0），不是数据帧。
+   * 一开始只判数据帧，结果对端明明在发也数出 0 —— 判据本身错了。
+   * 这里按 addr2（发送方）匹配，不限帧类型。 */
+  if (!memcmp(d + 10, s_snMac, 6)) s_snHit++;
+  if ((fc & 0xF0) == 0xD0) s_snAct++;
+  if ((fc & 0xFC) == 0x80) s_snBeacon++;
+}
+
 static uint8_t  s_scanCh = 0;
 static uint32_t s_scanAt = 0;
 /* 两个基准必须分开存：s_peerAt 和 s_otherAt 是两个不同的时间戳，
@@ -81,9 +107,14 @@ static bool        s_dirty = true;
 // ── 页面与设置页状态（真机上唯一改得了组号/信道的地方）──
 static int  s_page    = 0;     // 0 = 聊天，1 = 设置
 static int  s_setSel  = 0;
-static int  s_setEdit = 0;     // 0=浏览 1=组号数字 2=昵称文本
+static int  s_setEdit = 0;     // 0=浏览 1=组号数字 2=昵称文本 3=配对码数字
 static char s_setBuf[16] = {0};
-static constexpr int kSetItems = 6;
+static constexpr int kSetItems = 7;
+
+/* 配对码（6 位，0 = 明文直通）。
+ * 这一端是**负责输入**的那一端：有键盘，敲 6 位数字是几秒钟的事。
+ * Passport 那边只有三个键，只负责显示码。 */
+static uint32_t s_cryptCode = 0;
 
 /* 昵称：BEACON 里广播，对端收到就显示这个名字而不是 447F。
  * 同组多人时没它就分不清谁在说话。只收 ASCII（设置页不做中文输入，
@@ -236,10 +267,16 @@ static const Msg* msgAt(int back) {
  * 为什么不是每条都写：NVS 擦写寿命约 10 万次，连续聊天每条落盘，
  * 几天就磨光。折中 —— 消息变更后**静默 10 秒**才写，一次对话只落一次盘。 */
 static constexpr int kDiskMsgSize = 152;
+static constexpr int kDiskMsgVer = 2;   // 版号：布局变了就把旧 blob 丢掉，别硬解
 struct DiskMsg {
-  uint8_t mine;
-  uint8_t kind;
-  char    text[kDiskMsgSize - 2];      // 150 字节，够屏幕排 12 行
+  uint8_t  mine;
+  uint8_t  kind;
+  /* ★ src 必须存。原来只有 mine/kind/text —— 重启后 `msgsLoad()` 拿 `s_selfId`
+   * 当所有人的 id 塞回去，于是**历史里每一条收到的消息都变成"自己发的"**
+   * （串口 mbox 打 `rx 447F …`，而 447F 就是本机）。群聊里根本分不出谁说的。
+   * 布局改了，用 msgver 把旧 blob 判废一次，比按新结构硬解老数据安全得多。 */
+  uint16_t src;
+  char     text[kDiskMsgSize - 4];      // 148 字节，够屏幕排 12 行
 };
 
 static void msgsSave() {
@@ -252,25 +289,33 @@ static void msgsSave() {
     d[n] = DiskMsg{};
     d[n].mine = m->mine ? 1 : 0;
     d[n].kind = m->kind;
+    d[n].src  = m->src;
     strncpy(d[n].text, m->text, sizeof(d[n].text) - 1);
     ++n;
   }
   bool ok;
   if (n) ok = s_prefs.putBytes("msgs", d, (size_t)n * sizeof(DiskMsg)) > 0;
   else   ok = s_prefs.remove("msgs");
+  s_prefs.putUChar("msgver", (uint8_t)kDiskMsgVer);
   s_msgsDirty = false;
   Serial.printf("msgs 存 %d 条 %s\n", n, ok ? "ok" : "fail");
 }
 
 static void msgsLoad() {
   DiskMsg d[kMsgSlots];
+  if (s_prefs.getUChar("msgver", 0) != (uint8_t)kDiskMsgVer) {
+    // 老布局（没有 src）：留着只会让所有收件变成"自己说的"，直接判废
+    s_prefs.remove("msgs");
+    Serial.println("msgs 旧版布局，已丢弃");
+    return;
+  }
   size_t got = s_prefs.getBytes("msgs", d, sizeof d);
   const int n = (int)(got / sizeof(DiskMsg));
   if (n <= 0) return;
   for (int i = 0; i < n && i < kMsgSlots; i++) {
     if (!d[i].text[0]) continue;
     d[i].text[sizeof(d[i].text) - 1] = 0;      // 存坏了也要能安全显示
-    msgNew(d[i].mine != 0, s_selfId, d[i].kind, 0, d[i].text,
+    msgNew(d[i].mine != 0, d[i].mine ? s_selfId : d[i].src, d[i].kind, 0, d[i].text,
            strlen(d[i].text), -1);
   }
   s_msgsDirty = false;                          // 刚读出来的不用再写回去
@@ -395,6 +440,11 @@ static void onMessage(uint32_t msgId, uint16_t src, uint8_t kind,
 static void onEspFrame(const uint8_t* d, size_t n) {
   proto::Frame f;
   bool ok = proto::parse(d, n, f);
+  /* ★ 自己的帧一律不收。广播发出去以后会被对端**中继回来**（relay 是协议特性），
+   * 不判 src 的话自己说的话会以 "rx" 身份再上屏一遍 —— 现象就是"消息成对重复、
+   * 对方像是复读机"，而且对端还会再去中继这个中继。BEACON 早就判了，DATA/ACK 漏了。
+   * 自环测试（self 1）例外：那是人为注入的本机回环，本来就要收。 */
+  if (ok && f.src == s_selfId && !s_selfLoop) return;
   if (ok && f.type == proto::T_BEACON) {
     if (f.src == s_selfId) return;        // 自环时自己的 BEACON 会回来，别把自己当对端
     if (f.group != s_group) {             // 别组：不当对端，但记下来给提示
@@ -461,6 +511,12 @@ static bool protoStart(uint16_t group, uint8_t chan) {
   s_prefs.begin("captalk", false);
   uint32_t seq = s_prefs.getUInt("seq", 0);
   if (!seq) seq = 1;
+  /* ★ 每次开机把 msgId 序号跳一段，不能原地续（同 Passport 那边 0.3.46 的理由）。
+   * msgId = src<<16 | seq，对端靠它去重。seq 是"变了才偶尔落盘"，最后几条会随掉电丢，
+   * 重启后从头再来 → 前几条的 msgId 与上一轮一模一样 → 对端当重复：回全 1 ACK
+   * 但不上屏。表现是"发出去显示成功、对方什么都没收到"，`dup=` 一路涨。 */
+  seq += 512;
+  s_prefs.putUInt("seq", seq);
   // 组号/信道记下来：下次开机直接按这套上线，用户不用每次重新配
   s_prefs.putUInt("group", group);
   s_prefs.putUInt("chan", chan);
@@ -474,6 +530,9 @@ static bool protoStart(uint16_t group, uint8_t chan) {
   }
   g_link.setSeq(seq);
   g_link.setTxBcast(true);
+  /* 每次上线都按当前配对码重设一次（setPasscode 幂等）。
+   * 不这样做的话，off→en 之间改的码要等到重启才生效 —— 用户会认为"设了没用"。 */
+  g_link.setPasscode(s_cryptCode);
   enow::setRecv(onEspFrame);
   sendBeacon();
   s_lastBeacon = millis();
@@ -566,9 +625,12 @@ static void pumpOut(uint32_t now) {
     bool due = (o.state == OS_PENDING) ||
                (o.state == OS_FAIL && (int32_t)(now - o.nextTry) >= 0);
     if (!due) continue;
-    int seq = g_link.send(o.kind, (const uint8_t*)o.text, o.len, now);
+    int seq = g_link.send(o.kind, (const uint8_t*)o.text, o.len, now, o.msgId);
     if (seq < 0) continue;
-    o.msgId = proto::makeMsgId(s_selfId, (uint16_t)seq);
+    /* ★ 只在第一次发送时分配 msgId，之后重试一律沿用。
+     * 原来这里无条件覆盖：丢包重试 = 换新 id，接收端拼到 98/121 就被顶掉
+     * （frag abort），121 片的语音永远拼不齐，两端日志却都显示"正常重传"。 */
+    if (!o.msgId) o.msgId = proto::makeMsgId(s_selfId, (uint16_t)seq);
     o.state = OS_SENDING;
     s_curOut = i;
     s_prefs.putUInt("seq", g_link.nextSeq());
@@ -682,7 +744,7 @@ static const char* stateIcon(uint8_t st) {
 
 // ================================================================ 设置页
 static const char* kSetTitle[kSetItems] = {
-    "组号", "信道", "昵称", "语音时长", "音量", "清空历史",
+    "组号", "信道", "昵称", "语音时长", "音量", "配对码", "清空历史",
 };
 
 static bool s_dtest = false;   // 排版自检画面常驻（串口 dtest 置位，dtest 0 复位）
@@ -708,8 +770,17 @@ static void drawSet() {
   ui::clear(cfg::BG);
   ui::statusBar("设置", cfg::FW_VERSION, enow::up() ? 2 : 0, 0, ui::battery());
 
-  for (int i = 0; i < kSetItems; i++) {
-    const int  y   = cfg::BODY_Y + i * 15;
+  /* 7 项，屏上只放得下 6 行（BODY_H 96 / 行高 15）。
+   * 早先 6 项刚好塞满，加"配对码"之后必须滚动：
+   * 选中的那一项永远可见，其余跟着滚 —— 不做滚动的话最后一项
+   * 会画到 FOOT_Y 下面被提示条盖住，用户根本选不到。
+   * ⚠ 行号要用 `i - first`，不是 `i`；用 i 的话滚动后下半屏是空的。 */
+  constexpr int kVis = cfg::BODY_H / 15;      // 6
+  int first = 0;
+  if (s_setSel >= kVis) first = s_setSel - kVis + 1;
+
+  for (int i = first; i < kSetItems && i - first < kVis; i++) {
+    const int  y   = cfg::BODY_Y + (i - first) * 15;
     const bool sel = (i == s_setSel);
 
     if (sel) ui::panel(2, y, cfg::W - 4, 14, cfg::SURFACE2, cfg::ACCENT, 3);
@@ -732,9 +803,17 @@ static void drawSet() {
        * "3秒" 的墨迹实测只隔 1px）。纯 ASCII 的 3s 间距均匀。 */
       case 3: snprintf(val, sizeof val, "%us", (unsigned)s_voiceSec); break;
       case 4: snprintf(val, sizeof val, "%u", (unsigned)s_vol); break;
+      /* 配对码：显示 6 位，方便照着 Passport 屏幕核对。
+       * off 而不是空白 —— "我现在是明文"必须一眼看得出来。 */
+      case 5:
+        if (s_setEdit == 3)      snprintf(val, sizeof val, "%s_", s_setBuf);
+        else if (s_cryptCode)    snprintf(val, sizeof val, "%06lu", (unsigned long)s_cryptCode);
+        else                     snprintf(val, sizeof val, "off");
+        break;
       default: snprintf(val, sizeof val, ">"); break;   // 清空历史
     }
-    const bool editing = (i == 0 && s_setEdit == 1) || (i == 2 && s_setEdit == 2);
+    const bool editing = (i == 0 && s_setEdit == 1) || (i == 2 && s_setEdit == 2) ||
+                         (i == 5 && s_setEdit == 3);
     const uint16_t vc = editing ? cfg::WARN : (sel ? cfg::TEXT : cfg::DIM);
     ui::cn(cfg::W - 10 - ui::cnWidth(val), y + 1, vc, val);
   }
@@ -744,6 +823,7 @@ static void drawSet() {
   ui::fill(0, cfg::FOOT_Y, cfg::W, cfg::FOOT_H, cfg::SURFACE);
   const char* hint = s_setEdit == 1 ? "数字键输入 · ENTER 确认"
                    : s_setEdit == 2 ? "字母数字 · ENTER 确认"
+                   : s_setEdit == 3 ? "6 位数字 · ENTER 确认"
                    : "fn+u/d 选择 · ENTER 改 · DEL 返回";
   /* 设置页原来完全不画 toast —— 在这一页收到消息时屏幕上一点动静都没有，
    * 而 toast 早就被设成"收到新消息"了（和 CapChat 的 apicfg 漏 commit 同一个坑：
@@ -990,10 +1070,15 @@ static bool recSeconds(uint32_t sec) {
  * PCM 从 int16 索引 2 开始（byte 4），压缩时 dst(1B) 永远落后于 src(2B)，原地安全。 */
 static void recordVoice(uint32_t sec = 0) {
   /* 语音不能存草稿：24KB 一条，发件箱里放不下第二条。
-   * 文字走 queueText 可以离线写（草稿只占几十字节），语音只能等上线。 */
-  if (!enow::up()) { toast("离线不发语音 · 文字可存草稿", cfg::WARN); return; }
-  if (g_link.busy() || s_curOut >= 0) { toast("正在发送，稍等", cfg::WARN); return; }
-  if (!s_buf) return;
+   * 文字走 queueText 可以离线写（草稿只占几十字节），语音只能等上线。
+   *
+   * ⚠ 每一条提前 return 都必须打串口。原来四条都只 toast：
+   *   "离线"、"正在发送"、"缓冲没了"、"录音失败" —— 屏幕上都是一闪而过，
+   *   自动化与现场排查都只能看到"敲了 voice 2 什么都发生"，然后判"语音坏了"。
+   *   这和 Passport 那边 PTT 的教训是同一条：**串口行才是判据，toast 不算**。 */
+  if (!enow::up()) { Serial.println("voice 拒绝: 离线"); toast("离线不发语音 · 文字可存草稿", cfg::WARN); return; }
+  if (g_link.busy() || s_curOut >= 0) { Serial.println("voice 拒绝: 链路忙"); toast("正在发送，稍等", cfg::WARN); return; }
+  if (!s_buf) { Serial.println("voice 拒绝: 语音缓冲没分配上（堆不够）"); return; }
 
   if (!sec) sec = s_voiceSec;                // 0 = 用设置页里的档位
   if (sec < 1) sec = 1;
@@ -1001,7 +1086,12 @@ static void recordVoice(uint32_t sec = 0) {
   size_t samples = (size_t)codec::RATE * sec;
   if (samples * 2 > s_cap * 2) samples = s_cap;
   int16_t* pcm = s_buf + 2;                 // byte offset 4
-  if (!recPcm(pcm, samples)) { toast("录音失败", cfg::DANGER); return; }
+  if (!recPcm(pcm, samples)) {
+    Serial.printf("voice 拒绝: 采集失败 mic=%d cap=%u 样本=%u\n",
+                  (int)s_micOk, (unsigned)s_cap, (unsigned)samples);
+    toast("录音失败", cfg::DANGER);
+    return;
+  }
 
   uint8_t* body = (uint8_t*)s_buf;
   codec::encode(pcm, samples, body + codec::HDR);   // 原地压
@@ -1068,15 +1158,26 @@ static void analyze(const char* tag) {
   Serial.printf("%s rms=%.0f 峰=%d\n", tag, sqrt((double)sq / (double)s_len), peak);
 }
 
-/* 归一化 + 推动 + tanh 软限幅：语音峰均比约 0.1，纯音 0.71，
- * 同样峰值下平均能量差 17dB，所以只归一化永远"比提示音小声"。参数已人耳验收。 */
-static void loudnessBoost(float drive = 3.0f) {
+/* 归一化 + tanh 软限幅：语音峰均比约 0.1，纯音 0.71，同样峰值下平均能量差 17dB，
+ * 所以只归一化永远"比提示音小声"。
+ *
+ * ★ drive 从 3.0 降到 1.0（0.1.26）。原来实际驱动是 `g*3`（g 上限 6）＝最高 **18×**，
+ *   tanh(x*18/30000) 在输入 −20dBFS 就已经饱和 → 整条语音被压成近似方波，
+ *   奇次谐波拉满。单机自听只觉得"响"，但对端一旦再放大就直接变成**炸麦**：
+ *   实测一条 2 秒录音在 Passport 上 peak=1884、被乘 13.8× 顶到满刻度，
+ *   听感是"很响的破裂声 + 全是环境音"。
+ *   现在 drive=1 → 峰值落在 24000*tanh(0.8)≈19800（−4.4dBFS），波形基本线性。
+ *   ⚠ 别再靠 drive 治"声音小"：那是把动态压没，不是把声音放大。 */
+static void loudnessBoost(float drive = 1.0f) {
   if (!s_len) return;
   const float ceil = 30000.0f;
   int peak = 0;
   for (size_t i = 0; i < s_len; i++)
     if (abs(s_buf[i]) > peak) peak = abs(s_buf[i]);
-  if (peak < 200) return;
+  /* 噪声地板：μ-law/PCM 静音底噪的峰值实测一两百，环境音 500~3000。
+   * 低于 700 的"录音"里没有语声，放大它只会把电流声抬到能听见 ——
+   * Passport 的播放端有同一条判据（kNoisePeak），两边必须一致。 */
+  if (peak < 700) { Serial.println("boost skip（低于噪声地板）"); return; }
   float g = 24000.0f / (float)peak;
   if (g > 6.0f) g = 6.0f;
   float k = g * drive;
@@ -1122,15 +1223,15 @@ static void startScan() {
 static bool scanTick(uint32_t now) {
   if (!s_scanCh) return false;
   if (s_otherAt != s_scanOtherMark) {             // 发现了别组的设备
-    const uint8_t hit = s_scanCh;
-    s_scanCh = 0;
-    protoStart(s_group, hit);                    // 信道对上，组号仍是自己的
-    char b[48];
+    /* ⚠ 只提示、**不要停下**。原来这里直接 protoStart 跳到那个信道并结束扫描，
+     * 于是"邻居家也有一台、在 ch1"就会让扫描在第一站就地结束 —— 用户永远
+     * 找不到自己那台在 ch13 的设备，而屏幕上还写着"组号不同"像是已经找过了。
+     * 扫信道的目的是找**同组**对端，别组的只当路况信息。 */
     s_scanOtherMark = s_otherAt;
-    snprintf(b, sizeof b, "ch%u 有设备在 g%u · 组号不同", hit, (unsigned)s_otherGroup);
-    toast(b, cfg::WARN, 4000);
-    Serial.printf("scan other ch%u g%u\n", hit, (unsigned)s_otherGroup);
-    return true;
+    char b[48];
+    snprintf(b, sizeof b, "ch%u 有设备在 g%u · 组号不同", s_scanCh, (unsigned)s_otherGroup);
+    toast(b, cfg::WARN, 1500);
+    Serial.printf("scan other ch%u g%u\n", (unsigned)s_scanCh, (unsigned)s_otherGroup);
   }
   if (s_peerAt != s_scanPeerMark) {             // 有人应答
     const uint8_t hit = s_scanCh;
@@ -1216,6 +1317,29 @@ static void setApply() {
       if (s_vol > 255) s_vol = 60;
       M5.Speaker.setVolume((uint8_t)s_vol);
       return;
+    case 5: {
+      /* 配对码：空 / 0 = 关闭加密，否则必须**正好 6 位**。
+       * 4 位、5 位要拦下来 —— 半截的码会让两台都拿着"看起来像码的错码"，
+       * 现象是彻底不通，而且没有任何提示能指出问题在哪。 */
+      if (s_setBuf[0] == 0) {
+        s_cryptCode = 0;
+      } else {
+        const long v = atol(s_setBuf);
+        if (v == 0)                       s_cryptCode = 0;
+        else if (v < 100000 || v > 999999) { toast("要 6 位数字", cfg::WARN); return; }
+        else                              s_cryptCode = (uint32_t)v;
+      }
+      s_prefs.putUInt("pass", s_cryptCode);
+      /* 立即生效，不用重连：setPasscode 会自己把在飞的 tx 掐掉。
+       * 不立刻生效的话，用户输完码看不到任何变化，会以为没设上。 */
+      g_link.setPasscode(s_cryptCode);
+      char b[32];
+      if (s_cryptCode) snprintf(b, sizeof b, "码 %06lu", (unsigned long)s_cryptCode);
+      else             snprintf(b, sizeof b, "加密已关闭");
+      toast(b, s_cryptCode ? cfg::OK : cfg::WARN);
+      s_dirty = true;
+      return;
+    }
     default:
       memset(s_msgs, 0, sizeof s_msgs);
       s_msgPos = 0; s_scroll = 0; s_curOut = -1;
@@ -1236,9 +1360,12 @@ static void applyKeysSet(const KeyEv& ev) {
     for (int i = 0; i < ev.n; i++) {
       const char c = ev.word[i];
       const size_t k = strlen(s_setBuf);
-      if (s_setEdit == 1) {
-        // 组号：只吃数字，最多 4 位
-        if (c >= '0' && c <= '9' && k < 4) {
+      /* 组号（最多 4 位）和配对码（正好 6 位）都只吃数字。
+       * 上限分开写而不是共用 4 —— 配对码 4 位就够不进 100000 的下限，
+       * 会让用户敲到第 5 位时字符被无声吞掉。 */
+      if (s_setEdit == 1 || s_setEdit == 3) {
+        const size_t maxd = (s_setEdit == 1) ? 4 : 6;
+        if (c >= '0' && c <= '9' && k < maxd) {
           s_setBuf[k] = c;
           s_setBuf[k + 1] = 0;
         }
@@ -1280,6 +1407,13 @@ static void applyKeysSet(const KeyEv& ev) {
     } else if (s_setSel == 2) {
       s_setEdit = 2;
       snprintf(s_setBuf, sizeof s_setBuf, "%s", s_nick);
+    } else if (s_setSel == 5) {
+      /* 配对码从**空**开始敲，不预填旧值：
+       * 预填 "482913" 之后用户想换成 7 开头的码，得先按 6 次 DEL ——
+       * 而 DEL 在这里同时是"退出设置页"的键（见上面 ev.del 分支），
+       * 按到最后一下会直接跳回聊天页，人完全反应不过来。 */
+      s_setEdit = 3;
+      s_setBuf[0] = 0;
     } else {
       setApply();
     }
@@ -1442,10 +1576,22 @@ static void sleepTick(uint32_t now) {
  * 不分块必挂：USB CDC 没流控，一次喷 20KB base64 会静默丢字节。 */
 static const char*   kB64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 static const size_t  kSnapChunk = 240;      // RLE 字节/块
-/* 静态 24KB，不走堆：这块板子内部 RAM 已经很紧，
- * 抓图时再 malloc 48KB 大概率失败（实测报 "ERR snap nomem"）。 */
-static uint8_t       s_rle[24576];
+/* ⚠ 24KB **不能常驻**。原来写成 `static uint8_t s_rle[24576]`，理由是"抓图时再
+ * malloc 48KB 大概率失败"。它确实让抓图稳，但代价是开机就少 24KB 内部堆 ——
+ * 实测到这步就出事了：开机 `free=12KB`，M5Unified 装 Speaker/Mic 时
+ * `i2s_alloc_dma_buffer` 报 `Error malloc dma buffer` → **麦克风与喇叭全程不可用**，
+ * 表现为 `voice 2` 什么都不录、收到语音也不出声（现场只会说"语音坏了"）。
+ * 抓图是验收工具，语音是本机主功能，先后顺序不能反：
+ * 改成用到才 malloc（用完不释放，第二次起不再涨），失败就老实报 nomem。 */
+static uint8_t*      s_rle = nullptr;
+static const size_t  kRleCap = 24576;
 static size_t        s_rleLen = 0;
+
+static bool rleEnsure() {
+  if (s_rle) return true;
+  s_rle = (uint8_t*)malloc(kRleCap);
+  return s_rle != nullptr;
+}
 
 static void snapEmitChunk(size_t idx) {
   const size_t off = idx * kSnapChunk;
@@ -1479,7 +1625,8 @@ static void snapEmitChunk(size_t idx) {
 static void cmdSnap() {
   drawAll();
 
-  const size_t cap = sizeof s_rle;   // 典型界面 RLE 后 1~4KB，24KB 足够
+  if (!rleEnsure()) { Serial.println("ERR snap nomem"); return; }
+  const size_t cap = kRleCap;   // 典型界面 RLE 后 1~4KB，24KB 足够
 
   size_t n = 0;
   const uint8_t* raw = ui::framebuffer(n);
@@ -1520,13 +1667,22 @@ static void cmdStat() {
                 (unsigned)a.txMsgs, (unsigned)a.txFails, (unsigned)a.rxMsgs,
                 (unsigned)a.retries, (unsigned)a.dupMsgs, (unsigned)a.relayed,
                 (unsigned)a.dropped);
+  /* 加密状态：契约和 Passport 那边完全一致（同一行、同样的键），
+   * 验收脚本两端共用一条正则。rxmismatch 非 0 = 两端配对码不一致。 */
+  Serial.printf("crypt=%s pass=%06lu rxbad=%lu rxmismatch=%lu\n",
+                g_link.cryptOn() ? "on" : "off", (unsigned long)g_link.passcode(),
+                (unsigned long)a.cryptBad, (unsigned long)a.cryptMismatch);
   Serial.printf("enow ok=%u fail=%u err=%u busy=%u rx=%u drop=%u %.1fkbps\n",
                 (unsigned)e.txOk, (unsigned)e.txFail, (unsigned)e.txErr,
                 (unsigned)e.txBusy, (unsigned)e.rx, (unsigned)e.rxDrop,
                 enow::txKbps());
   Serial.printf("ime ready=%d on=%d\n", (int)ime::ready(), (int)ime::on());
-  Serial.printf("voice buf=%d last=%uB dur=%ums\n", (int)(s_lastVoice != nullptr),
-                (unsigned)s_lastVoiceLen, (unsigned)s_lastVoiceDur);
+  // pcm/mic：`voice` 的四条拒绝分支里有两处跟缓冲与麦克风有关，只报"有/没有"不够，
+  // 得看到 s_cap（实际能录几秒）和 mic 是否起来，才能分清"没内存"和"驱动没装上"。
+  Serial.printf("voice buf=%d last=%uB dur=%ums pcm=%u mic=%d\n",
+                (int)(s_lastVoice != nullptr),
+                (unsigned)s_lastVoiceLen, (unsigned)s_lastVoiceDur,
+                (unsigned)s_cap, (int)s_micOk);
   /* 对端在线：BEACON 5 秒一发，15 秒没收到就当离线。
    * 双机自检就是读这一行 —— 没有它，只能靠"发一条看看对方有没有"，
    * 那是黑箱。ago 是「最后一次收到 BEACON 距今多少毫秒」。 */
@@ -1598,10 +1754,62 @@ static void handle(char* line) {
     for (int i = 0; i < n; i++) big[i] = (char)('a' + (i % 26));
     big[n] = 0;
     queueText(proto::K_TEXT, big, n);
+  } else if (!strcmp(line, "mac")) {
+    uint8_t m[6]; WiFi.macAddress(m);
+    Serial.printf("mac %02X:%02X:%02X:%02X:%02X:%02X\n", m[0],m[1],m[2],m[3],m[4],m[5]);
+    return;
+  } else if (!strncmp(line, "sniff", 5)) {
+    unsigned v[6] = {0}; int secs = 5; char mstr[32] = {0};
+    sscanf(line + 5, "%d %31s", &secs, mstr);
+    if (secs < 2) secs = 2; if (secs > 20) secs = 20;
+    if (sscanf(mstr, "%x:%x:%x:%x:%x:%x", &v[0],&v[1],&v[2],&v[3],&v[4],&v[5]) != 6) {
+      Serial.println("sniff: 用法 sniff 6 98:C3:77:F4:DC:60"); return;
+    }
+    for (int i = 0; i < 6; i++) s_snMac[i] = (uint8_t)v[i];
+    s_snAll = s_snHit = s_snBeacon = s_snAct = 0;
+    wifi_promiscuous_filter_t f; f.filter_mask = WIFI_PROMIS_FILTER_MASK_ALL;
+    const int r1 = (int)esp_wifi_set_promiscuous_filter(&f);
+    const int r2 = (int)esp_wifi_set_promiscuous_rx_cb(sniffCb);
+    const int r3 = (int)esp_wifi_set_promiscuous(true);
+    uint8_t c1 = 0; wifi_second_chan_t c2 = WIFI_SECOND_CHAN_NONE;
+    esp_wifi_get_channel(&c1, &c2);
+    Serial.printf("sniff rets f=%d cb=%d on=%d ch=%u\n", r1, r2, r3, (unsigned)c1);
+    Serial.printf("sniff %ds 目标 %s\n", secs, mstr);
+    const uint32_t t0 = millis();
+    while (millis() - t0 < (uint32_t)secs * 1000) delay(20);
+    esp_wifi_set_promiscuous(false);
+    Serial.printf("sniff all=%lu hit=%lu action=%lu beacon=%lu\n",
+                  (unsigned long)s_snAll, (unsigned long)s_snHit,
+                  (unsigned long)s_snAct, (unsigned long)s_snBeacon);
+    enow::setChannel(s_chan);
+    return;
+  } else if (!strcmp(line, "wifiscan")) {
+    /* 诊断用：直接扫 2.4G 的 AP。它跟 ESP-NOW 走同一条射频接收通路，
+     * 却完全不经过 enow——所以「rx=0」到底是对端没发、还是本机收不到，
+     * 就看这里能不能数出网络。扫完必须把信道还原，扫描会自己遛遍全频道。*/
+    Serial.println("wifiscan ...");
+    const int n = WiFi.scanNetworks(/*async*/false, /*show_hidden*/true);
+    Serial.printf("wifiscan n=%d\n", n);
+    for (int i = 0; i < n && i < 10; i++) {
+      Serial.printf("  %-20s ch%-2d %ddBm\n", WiFi.SSID(i).c_str(), WiFi.channel(i), (int)WiFi.RSSI(i));
+    }
+    WiFi.scanDelete();
+    enow::setChannel(s_chan);
+    Serial.printf("wifiscan done ch=%u\n", (unsigned)s_chan);
+    return;
   } else if (!strncmp(line, "self", 4)) {
     if (line[4] == ' ') s_selfLoop = atoi(line + 5) != 0;
     else                 s_selfLoop = !s_selfLoop;
-    Serial.printf("self loop = %d\n", (int)s_selfLoop);
+    /* 自环的帧 src 就是自己，分片层默认会把它们当"自发帧"丢掉（真实网络必须丢，
+     * 否则发送方会给自己回全 1 ACK）。单机自检要的就是这个回环，所以同步打开闸门。 */
+    g_link.setAllowSelf(s_selfLoop);
+    Serial.printf("self loop = %d allow=%d\n", (int)s_selfLoop, (int)s_selfLoop);
+  } else if (!strcmp(line, "linkdbg")) {
+    const auto l = g_link.live();
+    Serial.printf("live rx=%d %08lX %u/%u tx=%d %08lX 轮 %u/%u\n",
+                  (int)l.rxActive, (unsigned long)l.rxMsgId, (unsigned)l.rxGot,
+                  (unsigned)l.rxTotal, (int)l.txActive, (unsigned long)l.txMsgId,
+                  (unsigned)l.txRound, (unsigned)l.txRounds);
   } else if (!strcmp(line, "mbox")) {
     /* 从最新往回列（msgAt(0) 就是最新）。
      * 早先从 kMsgSlots-1（最老）开始、遇空槽就 break —— 缓冲没填满时
@@ -1625,6 +1833,30 @@ static void handle(char* line) {
       s_prefs.putUInt("snd", s_snd ? 1 : 0);
     }
     Serial.printf("snd=%d\n", (int)s_snd);
+  } else if (!strncmp(line, "pass", 4) && (line[4] == 0 || line[4] == ' ')) {
+    /* 与 Passport 侧同一套输出格式。
+     * 无参数 = 查；`pass 482913` = 设；`pass 0` = 关；`pass new` = 随机生成。 */
+    if (!line[4]) {
+      Serial.printf("pass=%06lu crypt=%s rxbad=%lu rxmismatch=%lu\n",
+                    (unsigned long)s_cryptCode, s_cryptCode ? "on" : "off",
+                    (unsigned long)g_link.stats().cryptBad,
+                    (unsigned long)g_link.stats().cryptMismatch);
+      return;
+    }
+    const char* p = line + 5;
+    if (!strcmp(p, "new")) {
+      uint32_t c = s_cryptCode;
+      while (c == s_cryptCode) c = 100000u + (esp_random() % 900000u);
+      s_cryptCode = c;
+    } else {
+      const long v = atol(p);
+      if (v < 0 || v > 999999) { Serial.println("pass 要 0-999999"); return; }
+      s_cryptCode = (uint32_t)v;
+    }
+    s_prefs.putUInt("pass", s_cryptCode);
+    g_link.setPasscode(s_cryptCode);
+    Serial.printf("pass=%06lu crypt=%s\n", (unsigned long)s_cryptCode,
+                  s_cryptCode ? "on" : "off");
   } else if (!strncmp(line, "group", 5)) {
     /* 组号是软件过滤：收得到但组号不对会被丢。信道不一致则连收都收不到，
      * 所以对齐两台设备时先看信道、再看组号。 */
@@ -1775,6 +2007,7 @@ static void handle(char* line) {
     if (v >= 1 && v <= kVoiceSec) { s_voiceSec = v; Serial.printf("vlen=%u\n", (unsigned)v); }
     else                          Serial.printf("vlen? 1-%u\n", (unsigned)kVoiceSec);
   } else if (!strcmp(line, "clear")) {
+    g_link.abortTx();          // 还在外轰的那条也停掉（见 frag.h 的 abortTx）
     memset(s_msgs, 0, sizeof s_msgs);
     s_msgPos = 0; s_scroll = 0; s_curOut = -1;
     memset(s_out, 0, sizeof s_out);
@@ -1951,6 +2184,8 @@ void setup() {
     s_sleepSec = (slp <= 600) ? (uint16_t)slp : 30;
     uint32_t bri = s_prefs.getUInt("bl", 200);
     s_bright = (uint8_t)((bri >= 20 && bri <= 255) ? bri : 200);
+    /* 配对码。默认 0 = 明文直通，插上就能通，不需要先配对。 */
+    s_cryptCode = s_prefs.getUInt("pass", 0) % 1000000u;
   }
   M5Cardputer.Display.setBrightness(s_bright);
   s_lastAct = millis();
@@ -2000,6 +2235,16 @@ void loop() {
       g_link.tick(millis());
       pumpOut(millis());
     }
+    /* 两端配对码不一致：双方状态栏都显示"在线"，却一条都收不到。
+     * 这是加密上线后最像"固件坏了"的现场，必须自己喊一声。 */
+    {
+      static uint32_t seenMismatch = 0;
+      const uint32_t mm = g_link.stats().cryptMismatch;
+      if (mm > seenMismatch) {
+        seenMismatch = mm;
+        if (mm <= 3 || (mm % 100) == 0) toast("配对码与对端不一致", cfg::WARN);
+      }
+    }
     if (!s_scanCh && (int32_t)(millis() - s_lastBeacon) > 5000) {
       s_lastBeacon = millis();
       sendBeacon();
@@ -2007,11 +2252,18 @@ void loop() {
     if (!s_scanCh) radioWatchdog(millis());
   }
 
-  // 光标闪 + toast 到期擦除：至少 120ms 重绘一次
+  /* 周期重绘只给"真的有东西要擦/要走"的场合：toast 会自己过期，
+   * 到期那一下必须重画一次才能把它擦掉；录音/放音要推进度条。
+   * 过去这里是**无条件** 600ms 一次 —— 聊天页空闲也在整屏重绘（canvas + 推屏），
+   * 白白烧 CPU、还和"收包/按键"抢时间。 */
   static uint32_t s_lastDraw = 0;
+  static bool s_wasToast = false;
   uint32_t now = millis();
   sleepTick(now);
-  bool need = s_dirty || (uint32_t)(now - s_lastDraw) > 600;
+  if (s_wasToast && !toastActive()) s_dirty = true;      // toast 刚过期：擦掉它
+  s_wasToast = toastActive();
+  const bool anim = toastActive() || M5.Speaker.isPlaying();
+  bool need = s_dirty || (anim && (uint32_t)(now - s_lastDraw) > 600);
   if (need && (uint32_t)(now - s_lastDraw) > 100) {
     drawAll();
     s_lastDraw = now;
