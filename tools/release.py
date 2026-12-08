@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CapLab 出包脚本：从 PlatformIO 构建目录产出两个 bin + M5Burner 分文件 + 校验。
 
-用法: python release.py 2.0.0
+用法: python release.py 2.0.1
 
 产物（release/<版本>/）：
   CapLab-<版本>-app.bin     app-only，写 0x10000，给 M5Launcher 从 SD 卡装
@@ -42,7 +42,7 @@ def sha256(path):
 
 
 def main():
-    ver = sys.argv[1] if len(sys.argv) > 1 else "2.0.0"
+    ver = sys.argv[1] if len(sys.argv) > 1 else "2.0.1"
     out = os.path.join(PROJ, "release", ver)
     os.makedirs(os.path.join(out, "m5burner", "firmware"), exist_ok=True)
 

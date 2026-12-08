@@ -78,7 +78,7 @@ def screen(path, size, radius=10, border=(58, 72, 88)):
 
 
 def main():
-    arg = sys.argv[1] if len(sys.argv) > 1 else "2.0.0"
+    arg = sys.argv[1] if len(sys.argv) > 1 else "2.0.1"
     if arg.endswith(".png"):
         out = arg
     else:

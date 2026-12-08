@@ -3,7 +3,7 @@
 > 一句话：**插上就能通（明文），想私密就设一个 6 位码（AES-128-CCM*）。**
 > 两种模式共存，各自负责自己的场景，不是二选一。
 
-固件：Cardputer `0.1.26` / Passport `0.3.77`。两端代码在 `firmware4/src/crypto.*` 与
+固件：Cardputer `0.1.28` / Passport `0.3.80`。两端代码在 `firmware4/src/crypto.*` 与
 `firmware5/src/crypto.*`，**是同一份文件**（`frag.*` 也是）。改一边必须同步另一边。
 
 ---

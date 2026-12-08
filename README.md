@@ -1,6 +1,9 @@
-# CAP LAB — Unit toolkit for Cardputer ADV
+# CAP LAB — firmware for the M5Stack Cardputer ADV
 
-[发布包（v2.0.0）](release/2.0.0/README.md) ｜ [2.0 发布说明](docs/2.0.0-发布说明.md) ｜ [1.5.1 开发笔记](firmware/README.md) ｜ [Cap CC1101 接入指南](docs/CC1101接入指南.md)
+> **现役在研：CapTalk 0.1.28 / 0.3.80**（Cardputer ↔ AI Passport 双机对讲，见下文 CapTalk 一节）。
+> CapLab 2.0.1 已封版，保留作 Unit 工具箱与实现参考；本 README 下半部分仍是它的文档。
+
+[发布包（v2.0.1）](release/2.0.1/README.md) ｜ [2.0 发布说明](docs/2.0.0-发布说明.md) ｜ [1.5.1 开发笔记](firmware/README.md) ｜ [Cap CC1101 接入指南](docs/CC1101接入指南.md)
 
 Custom firmware for the **M5Stack Cardputer ADV** that turns it into a pocket
 toolkit for M5Stack Units: nine cells on the home grid, one job per cell,
@@ -37,9 +40,9 @@ MIFARE Classic cloning is **not** supported (no Crypto1 implementation).
 
 | Method | File | Steps |
 |---|---|---|
-| M5Launcher / SD card | `release/2.0.0/CapLab-2.0.0-app.bin` | FAT32 SD card → M5Launcher → `SD` → select → `Install` |
-| esptool (app only) | `CapLab-2.0.0-app.bin` | `write_flash 0x10000 CapLab-2.0.0-app.bin` |
-| M5Burner / esptool (full) | `CapLab-2.0.0-full.bin` | Merged image: bootloader + partitions + otadata + app, flash at `0x0` |
+| M5Launcher / SD card | `release/2.0.1/CapLab-2.0.1-app.bin` | FAT32 SD card → M5Launcher → `SD` → select → `Install` |
+| esptool (app only) | `CapLab-2.0.1-app.bin` | `write_flash 0x10000 CapLab-2.0.1-app.bin` |
+| M5Burner / esptool (full) | `CapLab-2.0.1-full.bin` | Merged image: bootloader + partitions + otadata + app, flash at `0x0` |
 
 Keys: `G` language ｜ `H` help ｜ `ENTER` primary action ｜ `DEL` back ｜
 `;` `.` `,` `/` move ｜ `1-9` home cells ｜ `1-4` band on the radio screen.
@@ -58,9 +61,9 @@ python -m platformio run -t upload --upload-port COM7
 Release packaging and the regression suite:
 
 ```bash
-python tools/release.py 2.0.0     # two bins + m5burner split files + SHA256SUMS
+python tools/release.py 2.0.1     # two bins + m5burner split files + SHA256SUMS
 python tools/make_cover.py        # 1600x900 store cover from real screenshots
-python tools/regress.py           # 18 checks over one serial connection
+python tools/regress.py           # regression suite over one serial connection
 ```
 
 ## CapTalk — the other two firmwares
@@ -83,12 +86,21 @@ they persist in NVS and are resent when the peer comes back.
 
 | Read | Why |
 |---|---|
+| [docs/后续任务清单.md](docs/后续任务清单.md) | what is left, what is blocked on hardware, what needs a decision |
+| [docs/CapTalk-协议规范-v0.md](docs/CapTalk-协议规范-v0.md) | byte-level frame layout and test vectors |
 | [docs/CapTalk-加密配对.md](docs/CapTalk-加密配对.md) | pairing UX, why the crypto lives above ESP-NOW, what it does *not* protect against |
 | [docs/对讲验收报告-0.3.73.md](docs/对讲验收报告-0.3.73.md) | what works, 8 real bugs found and fixed, speaker frequency response, known limits |
 | [docs/验收总表.md](docs/验收总表.md) | last full acceptance run (generated) |
 | [release/captalk-passport-0.3.80/README.md](release/captalk-passport-0.3.80/README.md) | how to flash, which of the two bins to pick |
 
-One command reproduces every piece of evidence (12 stages, ~25 min, writes the table):
+| Text with retry mark | Voice + peer nickname |
+|---|---|
+| ![chat list](docs/screenshots/demo-03-sent-retry-mark.png) | ![duplex voice](docs/screenshots/demo-04-duplex-voice.png) |
+
+*(Cardputer screenshots only — the Passport panel is write-only SPI, so it cannot be captured.
+The `Passport` labels in the bubbles are the peer nickname, not the device being photographed.)*
+
+One command reproduces every piece of evidence (13 stages, ~25 min, writes the table):
 
 ```bash
 python tools/passport_accept_all.py                # boards auto-detected by asking `ver`
@@ -108,7 +120,7 @@ python tools/passport_accept_all.py --with-soak --soak-minutes 20   # + long soa
 
 ```
 firmware/     CapLab 1.5.1 — sub-GHz + NFC only, released and field-verified
-firmware2/    CapLab 2.0   — Unit toolkit (this release)
+firmware2/    CapLab 2.0.1 — Unit toolkit, final release
    src/core/    app contract, registry, nav, chrome, settings
    src/hal/     grove port arbiter + drivers (env3, tof, ir)
    src/apps/    one file per home cell
@@ -116,10 +128,16 @@ firmware2/    CapLab 2.0   — Unit toolkit (this release)
 firmware3/    CapChat 0.3.4 — WiFi LLM chat client (never committed)
 firmware4/    CapTalk 0.1.28 — Cardputer side of the intercom
 firmware5/    CapTalk Passport 0.3.80 — ESP32-C3 intercom (no PSRAM)
-tools/        dev.py, regress.py, release.py, make_cover.py,
-              passport_accept_all.py, passport_link2_test.py, passport_soak.py,
-              passport_verify_image.py, passport_dev.py
-docs/         plan, hardware verification report, release notes, acceptance reports
+captalk-py/   protocol reference implementation in Python (51 conformance checks)
+tools/        CapTalk: dev.py, passport_dev.py, passport_accept_all.py,
+                       passport_verify_image.py, flash_passport.py,
+                       captalk_release.py, captalk_passport_release.py,
+                       test_captalk.py, link2.py, stress_captalk.py, soak_captalk.py,
+                       flash_pydict.py (pinyin dictionary)
+              CapLab:  regress.py, release.py, make_cover.py, uitest.py
+docs/         plans, acceptance reports, protocol spec, screenshots
+docs/archive/ superseded plans (CapLab 2.0 to-do list, etc.)
+backup/       factory dumps + serial logs (not in git)
 release/      packaged binaries per version
 ```
 

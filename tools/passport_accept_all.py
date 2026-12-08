@@ -2,7 +2,7 @@
 """CapTalk Passport 一键验收（把整轮证据压成一条命令）
 
     python tools/passport_accept_all.py               # 全跑（含双机 + 回归）
-    python tools/passport_accept_all.py --host-only    # 只跑不需要板子的三段
+    python tools/passport_accept_all.py --host-only    # 只跑不需要板子的四段（H1/H2/H3/P1）
     python tools/passport_accept_all.py --rounds 6     # 连发压测轮数（默认 12）
     python tools/passport_accept_all.py --only H1,V1   # 只跑指定阶段
     python tools/passport_accept_all.py --list         # 看阶段清单
