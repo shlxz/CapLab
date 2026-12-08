@@ -125,8 +125,6 @@ bool poll(Ev& out) {
 }
 
 int      mv() { return s_lastMv; }
-bool     down(uint8_t id) { return s_lock == (int)id; }
-uint32_t downMs(uint8_t id) { return s_lock == (int)id ? millis() - s_lockAt : 0; }
 
 const char* name(uint8_t id) {
   switch (id) {
@@ -136,7 +134,5 @@ const char* name(uint8_t id) {
     default: return "-";
   }
 }
-
-void setLongMs(uint16_t ms) { s_longMs = ms; }
 
 }  // namespace btn

@@ -25,7 +25,6 @@ bool begin();          // 挂 SD、读 header；没卡就返回 false（不影�
 bool ready();
 bool on();             // 中文模式（没词库时恒 false）
 void toggle();
-void setOn(bool v);
 
 // 拼音缓冲
 bool hasBuf();
@@ -36,10 +35,7 @@ void reset();
 
 // 候选
 int  count();
-const char* cand(int i);
 int  sel();
-void setSel(int i);
-void moveSel(int d);   // ±1，跨页
 int  page();
 int  pages();
 void nextPage();
@@ -50,7 +46,6 @@ const char* commit(int i);
 // 画候选条（覆盖 y..y+19 整行）。没有缓冲区时什么都不画。
 void drawBar(int y);
 
-void dump();           // 串口调试
 void diag();           // SD 挂载诊断
 
 }  // namespace ime

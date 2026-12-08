@@ -23,7 +23,6 @@ bool begin();                    // I2C + I2S + ES8311；失败也不致命（�
 bool ok();                       // codec 是否应答过
 
 void setVol(int v);              // 0..100
-int  vol();
 
 // ── 录音 ──────────────────────────────────────────────
 bool recStart();
@@ -95,15 +94,13 @@ int snrScan(uint8_t reg, uint8_t lo, uint8_t hi, int step,
 //    DAC 时钟慢 8 倍 —— 出来就是「咕噜咕噜 / 沙沙」。
 bool clockFromPin();
 bool clockFromBclk();
-void ledcMclk(bool on);          // 调试用：强制启用/关闭 LEDC 那条 MCLK
+// 下面两个只给串口 `mclkpin` / `regs` 当判据读。LEDC 那条 MCLK 路的实现已删，
+// 现在恒返回 0（= 没配出来）——判定时钟对不对请用 i2sRate() / hwRate()。
 int  mclkLedcHz();               // LEDC 通道实测频率，0 = 没配出来（判据，别靠猜）
 int  mclkRes();                  // 实际用了几 bit 分辨率，0 = 全部失败
 
 // ── 调试（没有硬件时的唯一手段）────────────────────────
 bool regWrite(uint8_t reg, uint8_t val);
 int  regRead(uint8_t reg);       // -1 = 没应答
-// 时钟测量会把 I2S 的 DOUT/BCLK/WS/MCLK 引脚改成输入（RMT 要采），
-// 量完必须调用这个把引脚还原，否则之后不出声。
-bool restorePins();
 
 }  // namespace audio

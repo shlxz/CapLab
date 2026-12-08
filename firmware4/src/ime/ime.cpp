@@ -364,7 +364,6 @@ void diag() {
 }
 bool on() { return s_ok && s_on; }
 
-void setOn(bool v) { s_on = v && s_ok; }
 /* 切语言必须把拼音缓冲清掉。
  * 不清的话上一轮没上屏的拼音会留在缓冲里：界面把「已上屏文字 + 拼音」
  * 拼在输入框显示，用户就会看到 "uozhongg" 这种半截残留，
@@ -405,9 +404,7 @@ bool backspace() {
 }
 
 int count() { return s_n; }
-const char* cand(int i) { return (i >= 0 && i < s_n) ? s_cands[i] : ""; }
 int sel() { return s_sel; }
-void setSel(int i) { if (i >= 0 && i < s_n) s_sel = i; }
 
 int pages() { return s_n ? (s_n + 3) / 4 : 1; }
 int page() { return s_sel / 4; }
@@ -416,13 +413,6 @@ void nextPage() {
     if (!s_n) return;
     s_sel = (((s_sel / 4) + 1) % pages()) * 4;
     if (s_sel >= s_n) s_sel = s_n - 1;
-}
-
-void moveSel(int d) {
-    if (!s_n) return;
-    s_sel += d;
-    if (s_sel < 0) s_sel = s_n - 1;
-    if (s_sel >= s_n) s_sel = 0;
 }
 
 const char* commit(int i) {
@@ -461,14 +451,6 @@ void drawBar(int y) {
         snprintf(pg, sizeof(pg), "%d/%d", page() + 1, pages());
         ui::small(cfg::W - 3 - (int)ui::smallWidth(pg), y + 5, cfg::DIM, pg);
     }
-}
-
-void dump() {
-    Serial.printf("IME on=%d ready=%d buf=%s n=%d sel=%d page=%d/%d rfail=%u\n",
-                  (int)on(), (int)s_ok, s_buf, s_n, s_sel, page() + 1, pages(),
-                  (unsigned)s_rfail);
-    for (int i = 0; i < s_n && i < 12; ++i)
-        Serial.printf("IME cand %d %s\n", i + 1, s_cands[i]);
 }
 
 }  // namespace ime

@@ -25,10 +25,6 @@ void begin();
 bool poll(Ev& out);
 
 int      mv();                  // 最近一次 ADC 读数（mV），调试用
-bool     down(uint8_t id);      // 当前是否锁在这个键上
-uint32_t downMs(uint8_t id);    // 已经按住多久（ms）
 const char* name(uint8_t id);
-
-void setLongMs(uint16_t ms);    // 默认 500（官方也把组件默认 1500 收敛到了 500）
 
 }  // namespace btn

@@ -7,10 +7,6 @@ namespace ui {
 
 M5Canvas canvas(&M5.Display);
 
-static char     s_toast[80];
-static uint16_t s_toastCol = cfg::ACCENT;
-static uint32_t s_toastUntil = 0;
-
 static int utf8Len(unsigned char c);   // 定义在后面，cn() 要先用到
 
 // ── 绘制基础 ────────────────────────────────────────────
@@ -53,15 +49,6 @@ void cn(int x, int y, uint16_t col, const char* s) {
         cx += canvas.textWidth(one);
         p += n;
     }
-}
-
-void cnf(int x, int y, uint16_t col, const char* fmt, ...) {
-    char b[128];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(b, sizeof(b), fmt, ap);
-    va_end(ap);
-    cn(x, y, col, b);
 }
 
 // **全项目只用 efontCN_12 一个字体**。
@@ -218,19 +205,6 @@ int linesOf(const char* s, int maxW) {
     return wrapInto(s, maxW);
 }
 
-int wrapRows(const char* s, int maxW, char (*out)[ROW_LEN], int maxRows) {
-    if (!s || !*s || maxRows <= 0) return 0;
-    const int total = wrapInto(s, maxW);
-    if (!total) return 0;
-    const int n = total < maxRows ? total : maxRows;
-    const int first = total - n;      // 长文本只留最后几行
-    for (int i = 0; i < n; ++i) {
-        strncpy(out[i], s_rows[(first + i) % ROW_CAP], ROW_LEN - 1);
-        out[i][ROW_LEN - 1] = 0;
-    }
-    return n;
-}
-
 int textBlock(int x, int y, int maxW, int maxLines, uint16_t col, const char* s) {
     if (!s || !*s || maxLines <= 0) return 0;
     const int total = wrapInto(s, maxW);
@@ -283,78 +257,24 @@ void statusBar(const char* left, const char* mid, int wifi, int rssi, int bat) {
         rx -= 6;
     }
 
-    // 信号强度：已连接才画，四格
-    if (wifi >= 2 && rssi < 0) {
-        int lvl = 0;
-        if (rssi > -55) lvl = 4;
-        else if (rssi > -65) lvl = 3;
-        else if (rssi > -75) lvl = 2;
-        else if (rssi > -85) lvl = 1;
-        rx -= 16;
-        for (int i = 0; i < 4; ++i) {
-            const int h = 2 + i * 2;
-            const uint16_t c = i < lvl ? cfg::ACCENT : cfg::DIM;
-            canvas.fillRect(rx + i * 4, 11 - h, 2, h, c);
-        }
-        rx -= 4;
-    }
-
     if (mid && *mid) {
         const int maxW = rx - x;
         if (maxW > 20) cnFit(x, 1, maxW, cfg::MUTED, mid);
     }
 }
 
-// ── 提示条 ──────────────────────────────────────────────
-void hint(const char* s) {
-    canvas.fillRect(0, cfg::HINT_Y, cfg::W, cfg::HINT_H, cfg::SURFACE);
-    canvas.drawFastHLine(0, cfg::HINT_Y, cfg::W, cfg::LINE);
-    if (!s || !*s) return;
-    cnFit(6, cfg::HINT_Y + 2, cfg::W - 12, cfg::MUTED, s);
-}
-
-// ── toast ───────────────────────────────────────────────
-void toast(const char* msg, uint16_t col) {
-    strncpy(s_toast, msg ? msg : "", sizeof(s_toast) - 1);
-    s_toast[sizeof(s_toast) - 1] = 0;
-    s_toastCol = col;
-    s_toastUntil = millis() + 1800;
-}
-
-void drawToast(uint32_t now) {
-    if (!s_toast[0] || (int32_t)(now - s_toastUntil) > 0) return;
-    canvas.setFont(&fonts::efontCN_12);
-    // 压满宽度贴底：只画小圆角框的话，提示条左右两侧会从旁边露出来
-    const int y = cfg::H - 24;
-    canvas.fillRect(0, y, cfg::W, 24, cfg::SURFACE2);
-    canvas.drawFastHLine(0, y, cfg::W, s_toastCol);
-    const int tw = canvas.textWidth(s_toast);
-    cn((cfg::W - tw) / 2, y + 6, s_toastCol, s_toast);
-}
-
-// ── 输入框 / 列表 ───────────────────────────────────────
+// ── 输入框 ─────────────────────────────────────────────
 void inputBox(int x, int y, int w, int h, const char* text, bool focused, bool mask, bool cursorOn) {
     canvas.fillRoundRect(x, y, w, h, 3, cfg::SURFACE);
     canvas.drawRoundRect(x, y, w, h, 3, focused ? cfg::ACCENT : cfg::LINE);
     if (!text) text = "";
-
-    // 密码遮罩：按字节换成 *，长度和输入一致，不泄露内容
-    char dbuf[96];
-    const char* shown = text;
-    if (mask) {
-        size_t k = strlen(text);
-        if (k > sizeof(dbuf) - 1) k = sizeof(dbuf) - 1;
-        memset(dbuf, '*', k);
-        dbuf[k] = 0;
-        shown = dbuf;
-    }
 
     canvas.setFont(&fonts::efontCN_12);
     const int pad  = 5;
     const int maxW = w - pad * 2 - 2;
 
     // 尾部截断：从前往后挪，直到剩下的能放下（光标永远在最右）
-    const char* p = shown;
+    const char* p = text;
     while (*p && canvas.textWidth(p) > maxW) {
         int n = utf8Len((unsigned char)*p);
         if (n <= 0) n = 1;
@@ -366,63 +286,6 @@ void inputBox(int x, int y, int w, int h, const char* text, bool focused, bool m
     if (focused && cursorOn) {
         const int cx = x + pad + canvas.textWidth(p);
         if (cx < x + w - 3) canvas.fillRect(cx + 1, y + 4, 1, h - 9, cfg::ACCENT);
-    }
-}
-
-void listItem(int x, int y, int w, int h, bool sel, const char* title, const char* tag, int rssi) {
-    if (sel) {
-        canvas.fillRoundRect(x, y, w, h, 3, cfg::SURFACE2);
-        canvas.fillRect(x, y + 3, 2, h - 6, cfg::ACCENT);
-    }
-
-    // 右侧：标签宽度先算好，标题就不能压过去
-    canvas.setFont(&fonts::efontCN_12);
-    const int tagW = tag ? canvas.textWidth(tag) : 0;
-    const int barW = (rssi < 0) ? 18 : 0;
-    const int rightW = (tagW ? tagW + 6 : 0) + barW;
-
-    cnFit(x + 8, y + (h - 12) / 2 - 1, w - rightW - 14, sel ? cfg::TEXT : cfg::MUTED,
-          title ? title : "");
-
-    int rx = x + w - 6;
-    if (rssi < 0) {
-        signalBars(rx - 14, y + h / 2 + 5, rssi, sel ? cfg::ACCENT : cfg::DIM, cfg::LINE);
-        rx -= barW;
-    }
-    if (tag && *tag) {
-        canvas.setFont(&fonts::efontCN_12);
-        canvas.setTextColor(authColor(tag));
-        canvas.drawString(tag, rx - tagW, y + (h - 12) / 2);
-    }
-}
-
-void scrollbar(int x, int y, int h, int total, int view, int top) {
-    if (total <= view || view <= 0) return;
-    canvas.fillRect(x, y, 2, h, cfg::LINE);
-    int barH = h * view / total;
-    if (barH < 6) barH = 6;
-    int barY = y + (h - barH) * top / (total - view ? total - view : 1);
-    canvas.fillRect(x, barY, 2, barH, cfg::ACCENT);
-}
-
-uint16_t authColor(const char* tag) {
-    if (!tag) return cfg::DIM;
-    if (!strcmp(tag, "EAP")) return cfg::WARN;    // 企业网最容易出问题，给个显眼的颜色
-    if (!strcmp(tag, "WPA3")) return cfg::BLUE;
-    if (!strcmp(tag, "OPEN")) return cfg::DANGER;
-    return cfg::MUTED;
-}
-
-void signalBars(int x, int baselineY, int rssi, uint16_t on, uint16_t off) {
-    if (rssi >= 0) return;
-    int lvl = 0;
-    if (rssi > -55) lvl = 4;
-    else if (rssi > -65) lvl = 3;
-    else if (rssi > -75) lvl = 2;
-    else if (rssi > -85) lvl = 1;
-    for (int i = 0; i < 4; ++i) {
-        const int bh = 2 + i * 2;
-        canvas.fillRect(x + i * 4, baselineY - bh, 2, bh, i < lvl ? on : off);
     }
 }
 

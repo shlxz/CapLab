@@ -28,13 +28,10 @@
 #include <esp_phy_init.h>
 #include <nvs_flash.h>     // esp_random()：生成配对码
 #include <Wire.h>
-#include <driver/rmt.h>
-#include "soc/rmt_struct.h"       // RMTMEM：不装驱动时直接从硬件内存取数
 #include <math.h>
 #include <string.h>
 
 #include "audio.h"
-#include "bsp.h"
 #include "btn.h"
 #include "cfg.h"
 #include "codec.h"
@@ -133,8 +130,6 @@ static uint32_t s_loopN = 0;        // 主循环计数：除以 uptime 就是每
 static uint32_t s_peerAt = 0;
 static uint16_t s_peerId = 0;
 static char     s_peerNick[14] = {0};
-static uint32_t s_otherAt = 0;
-static uint8_t  s_otherGroup = 0;
 
 static uint32_t s_beaconAt = 0;
 
@@ -175,7 +170,6 @@ static constexpr int QUICK_N = (int)(sizeof kDefaultQuick / sizeof kDefaultQuick
 static char s_quick[QUICK_N][48];
 
 static bool     s_linkUp = false;
-static bool     s_booted = false;
 
 // ═══════════════════════════════════════════════════════════
 // 小工具
@@ -541,12 +535,7 @@ static void onLinkMsg(uint32_t msgId, uint16_t src, uint8_t kind,
 
 static void handleBeacon(const proto::Frame& f) {
   if (f.src == s_selfId) return;
-  if (f.group != s_group) {
-    // 别的组：记下来，好解释"为什么收不到"
-    s_otherGroup = (uint8_t)(f.group & 0xFF);
-    s_otherAt = millis();
-    return;
-  }
+  if (f.group != s_group) return;      // 别的组：不是给我们发的，忽略
   s_peerId = f.src;
   s_peerAt = millis();
   if (f.name && f.nameLen) {
@@ -796,8 +785,6 @@ static void drawChat() {
   char rows[ui::ROW_MAX][ui::ROW_LEN];
 
   if (s_msgCount == 0) {
-    const int cx = cfg::W / 2;
-    (void)cx;
     ui::cn(52, cfg::BODY_Y + 70, cfg::DIM, "还没有消息");
     ui::cn(30, cfg::BODY_Y + 96, cfg::MUTED, "按住「确定」说话");
     ui::cn(30, cfg::BODY_Y + 116, cfg::DIM, "短按打开快捷短句");
@@ -1017,7 +1004,7 @@ static void drawSet() {
 
     char vb[32] = {0};
     switch (i) {
-      case 0: snprintf(vb, sizeof vb, "%s%u", s_setEdit && s_setSel == 0 ? "" : "", (unsigned)s_group);
+      case 0: snprintf(vb, sizeof vb, "%u", (unsigned)s_group);
               if (s_setEdit && s_setSel == 0) snprintf(vb, sizeof vb, "[%u]", (unsigned)s_editVal);
               break;
       case 1: snprintf(vb, sizeof vb, "ch%u", (unsigned)(s_setEdit && s_setSel == 1 ? s_editVal : s_chan));
@@ -1520,47 +1507,12 @@ static void sleepTick(uint32_t now) {
 // ═══════════════════════════════════════════════════════════
 
 // ── 时钟测量 ────────────────────────────────────────────
-// 为什么不用松循环数边沿（之前那套 pinHz）：digitalRead 一次 1~2µs，
-// 2MHz 的 MCLK 根本跟不上；而且 i2s_set_pin 之后引脚是纯输出、输入缓冲关着，
-// 读出来恒 0 —— 「bclk=0Hz lrck=0Hz」就是这么来的假数，曾把我带偏一整轮。
-// RMT 的接收通道是硬件按 80MHz 采样，能量 244ns 的 MCLK 周期。
-// 单个周期分辨率只有 ±1 tick（±5%），所以累加 N 个周期再平均。
-static uint32_t rmtHz(int gpio, int pairs) {
-  rmt_config_t cfg{};
-  cfg.rmt_mode = RMT_MODE_RX;
-  // ⚠ C3 一共 4 个 RMT 通道，但 soc_caps 里 TX 候选 2 个、RX 候选 2 个 ——
-  //    0/1 是发送，接收只能用 2（用 0 会报 "RMT CHANNEL ERR"，set_gpio 直接失败）。
-  cfg.channel = RMT_CHANNEL_2;
-  cfg.gpio_num = (gpio_num_t)gpio;
-  cfg.clk_div = 1;                        // 80MHz → 12.5ns/tick
-  cfg.mem_block_num = 1;
-  cfg.rx_config.filter_en = false;
-  cfg.rx_config.idle_threshold = 20000;   // 250µs 无沿才断（LRCK 半周期 31µs，别切碎）
-  if (rmt_config(&cfg) != ESP_OK) return 0;
-  // ⚠ 不装驱动：`rmt_driver_install` 在这个 IDF 里会因为环形缓冲尺寸校验
-  //    直接失败（"---RX buffer too small: 4"）。反正驱动内部也只是从 RMTMEM 取数，
-  //    这里开接收 → 等它填满 → 读 RMTMEM 就行。
-  rmt_rx_start(cfg.channel, true);
-  delay(3);                              // 3ms 足够填满 48 个 item（MCLK 只需 12µs）
-  rmt_rx_stop(cfg.channel);
-
-  // 一个 rmt_item32_t 装两个相邻脉冲：方波的 level0/level1 就是高/低电平，
-  // duration0+duration1 正好一个周期。
-  uint32_t ticks = 0;
-  int got = 0;
-  for (int i = 0; i < 48 && got < pairs; i++) {
-    const uint32_t p = (uint32_t)RMTMEM.chan[cfg.channel].data32[i].duration0
-                     + RMTMEM.chan[cfg.channel].data32[i].duration1;
-    if (p) { ticks += p; ++got; }
-  }
-  if (!got || !ticks) return 0;
-  return (uint32_t)(80000000.0 * (double)got / (double)ticks + 0.5);
-}
-
-static int pinHz(int gpio, int ms) {
-  (void)gpio; (void)ms;
-  return 0;                                // 已废弃：见上，别再用来判断
-}
+// 曾经用松循环数边沿（pinHz）和 RMT 读 RMTMEM（rmtHz）两条路，都废了：
+// 前者 digitalRead 一次 1~2µs，2MHz 的 MCLK 跟不上；后者在 C3 上一碰
+// RMTMEM 就 Store access fault，把设备直接打崩。两个函数已删除，别再捡回来。
+// 可靠判据只剩两个：
+//   · i2sRate() —— 驱动按寄存器反算的采样率，和 kHwRate 不一致 = 分频/槽数配错
+//   · beep 的耗时比值 —— 数据吞吐被 DMA 实际消费速率限制，比值 >1 就是速率不对
 
 /* barpx：把浮条区域真的读回来数"着色像素"。
  *
@@ -1667,9 +1619,8 @@ static void cmdLine(char* line) {
   if (!strcmp(line, "stat")) { cmdStat(); return; }
   if (!strcmp(line, "barpx")) { cmdBarPx(); return; }
   if (!strcmp(line, "clk")) {
-    // ⚠ 不要在这里调 rmtHz()：C3 上 RMT 接收通道一碰就 Store access fault
-    //   （RMTMEM 0x60016400 实际不可按字访问），会把设备直接打崩。
-    // 可靠判据只有两个：
+    // 时钟没法靠测量边沿判定（RMT 读 RMTMEM 在 C3 上会 Store access fault，
+    // 环形数边沿也跟不上 2MHz，两条测得的路都已删掉）。可靠判据只有两个：
     //   · i2sRate() —— 驱动按寄存器反算的采样率，和 kHwRate 不一致 = 分频/槽数配错
     //   · beep 的耗时比值 —— 数据吞吐被 DMA 实际消费速率限制，比值 >1 就是速率不对
     Serial.printf("clk i2sRate=%.1fHz(期望%d) 集线=%d codec=%s\n",
@@ -2294,7 +2245,6 @@ static void cmdLine(char* line) {
       if (v < 0) { Serial.printf("%02X=--", r); }
       else       { Serial.printf("%02X=%02X", r, v); }
       Serial.print((r % 8 == 7) ? "\n" : " ");
-      if (r % 8 == 7) { /* 每行 8 个 */ }
     }
     Serial.println();
     Serial.printf("ID: FA=%d FD=%d FE=%d FF=%d\n", audio::regRead(0xFA),
@@ -2559,7 +2509,6 @@ void setup() {
 
   delay(600);
   s_lastAct = millis();
-  s_booted = true;
   markDirty();
   Serial.println("ready");
 }

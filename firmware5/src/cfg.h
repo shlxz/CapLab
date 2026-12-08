@@ -9,7 +9,7 @@
 namespace cfg {
 
 constexpr const char* FW_NAME = "CapTalk";
-constexpr const char* FW_VERSION = "0.3.80";
+constexpr const char* FW_VERSION = "0.3.81";
 
 constexpr int W = 240;
 constexpr int H = 320;
@@ -43,7 +43,6 @@ constexpr uint16_t BLUE = rgb(78, 168, 255);
 constexpr uint16_t WARN = rgb(255, 180, 84);
 constexpr uint16_t DANGER = rgb(255, 92, 92);
 constexpr uint16_t OK = rgb(82, 210, 115);
-constexpr uint16_t INK = rgb(6, 10, 14);
 
 // ── 容量上限（C3 只有 400KB SRAM 且无 PSRAM，每个数字都要省）────────
 constexpr int MSG_MAX = 32;        // 历史条数（循环覆盖）

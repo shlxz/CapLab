@@ -63,10 +63,6 @@ void idxPush(uint32_t msgId, int slot) {
 
 }  // namespace
 
-bool ready() { return s_part != nullptr; }
-int  count() { return s_n; }
-int  capacity() { return s_slots; }
-
 bool begin() {
   s_part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
                                     ESP_PARTITION_SUBTYPE_DATA_SPIFFS, nullptr);

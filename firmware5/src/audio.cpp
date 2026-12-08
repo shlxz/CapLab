@@ -6,7 +6,6 @@
 #include <Wire.h>
 #include <driver/i2s.h>
 #include <math.h>
-#include <math.h>
 
 namespace audio {
 
@@ -98,47 +97,11 @@ void recTask(void*) {
   vTaskDelete(nullptr);
 }
 
-// I2S 引脚配置的副本。RMT 测时钟时会把引脚改成输入，量完用它还原。
-i2s_pin_config_t s_pins{};
-// MCLK 由 LEDC 产生：旧 I2S 驱动在 C3 上不输出 MCLK，而这块板的 codec// 时钟是按「MCLK 引脚 + 256×fs」设计的。LEDC 用 80MHz APB 分频可以精确出
-// 2.048MHz（80/2.048 = 39.0625 = 39 + 4/64），1 bit 分辨率只有 50% 占空比。
-// ⚠ 通道不能选 0 或 1。Arduino 的映射是 timer = (chan/2) % 4，
-//    通道 0 和 1 共用 timer 0 —— 而 timer 0 是屏幕背光的。选 1 号会去重配
-//    背光的定时器（实测 ledcSetup 直接返回 0），MCLK 一个脉冲都没有。
-//    通道 2 落在 timer 1，独立。
-constexpr int kMclkCh  = 2;
-constexpr int kMclkHz  = 256 * kHwRate;
-
-// ledcSetup 返回的「实际频率」才是判据。⚠ 别用 ledcReadFreq：
-// 它在 duty==0 时也返回 0，和「没配上」长得一模一样（这就是之前一直误判的原因）。
-// 也别用 pinHz() 数边沿：digitalRead 一次 1~2µs，2MHz 跟不上。
+// LEDC 那条 MCLK 路的实现已经删掉（ledcMclk/mclkBegin/mclkStop 全项目零调用；
+// 现在 MCLK 由 I2S 外设自己出，见 i2sBegin 的 c.mclk_multiple）。
+// 这两个值只留给串口 `mclkpin` / `regs` 当判据读：没配过就是 0，即"没配出来"。
 uint32_t s_mclkFreq = 0;
 uint8_t  s_mclkRes = 0;
-bool     s_mclkOn = false;
-
-void mclkBegin() {
-  // 分辨率越小，占空比越接近 50%，频率也越准（div = 80M/(f·2^res)）。
-  // 1 bit 最理想；个别芯片/时钟源下会被拒，所以逐档退让，并把结果记下来。
-  double got = 0;
-  const uint8_t tries[] = {1, 2, 4};
-  for (size_t i = 0; i < sizeof tries; i++) {
-    got = ledcSetup(kMclkCh, kMclkHz, tries[i]);
-    if (got > 0) { s_mclkRes = tries[i]; break; }
-  }
-  ledcAttachPin(bsp::I2S_MCLK, kMclkCh);
-  const uint8_t r = s_mclkRes ? s_mclkRes : 1;
-  ledcWrite(kMclkCh, 1u << (r - 1));        // 50% 占空比
-  s_mclkFreq = (uint32_t)(got + 0.5);
-  s_mclkOn = got > 0;
-}
-
-void mclkStop() {
-  if (!s_mclkOn) return;
-  ledcWrite(kMclkCh, 0);
-  ledcDetachPin(bsp::I2S_MCLK);
-  pinMode(bsp::I2S_MCLK, INPUT);        // 交还高阻，别和 BCLK 路线抢
-  s_mclkOn = false;
-}
 
 bool i2sBegin() {
   i2s_config_t c{};
@@ -180,7 +143,6 @@ bool i2sBegin() {
   p.ws_io_num = bsp::I2S_WS;
   p.data_out_num = bsp::I2S_DOUT;
   p.data_in_num = bsp::I2S_DIN;      // 全双工（自测录音要用）
-  s_pins = p;                        // 量时钟会把引脚改成输入，restorePins 要靠它还原
   if (i2s_set_pin(kPort, &p) != ESP_OK) return false;
 
   i2s_zero_dma_buffer(kPort);
@@ -296,7 +258,7 @@ bool begin() {
   delay(10);
   sinInit();                // 正弦表必须在第一次播放之前填好
   // ⚠ 不再用 LEDC 造 MCLK：MCLK 现在由 I2S 外设出（见 i2sBegin 的 mclk_multiple）。
-  //    mclkBegin() 留着，串口 `mclkledc 1` 可以在需要时把 LEDC 拉起来做对照。
+  //    LEDC 那条路（mclkledc 命令）已经整段删掉，别再往回加。
   const bool i2sOk = i2sBegin();
   const bool codecOk = es8311Init();
   s_ok = i2sOk && codecOk;
@@ -309,7 +271,6 @@ bool ok() { return s_ok; }
 // 因为时钟源/槽数不同而差几倍 —— 播放耗时异常时先看这个，别猜。
 float i2sRate() { return i2s_get_clk(kPort); }
 void setVol(int v) { s_vol = v < 0 ? 0 : (v > 100 ? 100 : v); applyVol(); }
-int  vol() { return s_vol; }
 
 // ── 录音 ──────────────────────────────────────────────
 // ── 上电建立期：必须整段丢弃 ──────────────────────────────
@@ -1226,15 +1187,6 @@ bool recPlay(int ms, int target, int* peakOut, int* nOut, double* ratioOut) {
 }
 
 // ── 时钟路径切换（现场定根因用）──────────────────────────
-// 量完时钟把引脚还原：rmt_config 把 GPIO 设成输入，I2S 的输出使能被撤掉，
-// 不重配的话 clocks 会停、之后一点声音都没有。
-bool restorePins() {
-  const esp_err_t e = i2s_set_pin(kPort, &s_pins);
-  i2s_zero_dma_buffer(kPort);
-  i2s_start(kPort);          // set_pin 之后老驱动不会自己重新跑
-  return e == ESP_OK;
-}
-
 bool clockFromPin() {
   if (!s_ok) return false;
   writeClockRegs(false);   // REG01=0x3F：内部 MCLK 取 MCLK 引脚（现在由 I2S 出）
@@ -1248,10 +1200,6 @@ bool clockFromBclk() {
   applyVol();
   return true;
 }
-
-// 调试用：把 LEDC 那条 MCLK 拉起来/关掉。⚠ I2S 已经占着 GPIO6，
-// 两者同时开会抢同一个焊盘，只在对照实验时短暂使用。
-void ledcMclk(bool on) { if (on) mclkBegin(); else mclkStop(); }
 
 int mclkLedcHz() { return (int)s_mclkFreq; }
 int mclkRes() { return (int)s_mclkRes; }

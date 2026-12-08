@@ -72,15 +72,6 @@ void cn(int x, int y, uint16_t col, const char* s) {
   screen.drawString(s, x, y);
 }
 
-void cnf(int x, int y, uint16_t col, const char* fmt, ...) {
-  char b[128];
-  va_list ap;
-  va_start(ap, fmt);
-  vsnprintf(b, sizeof b, fmt, ap);
-  va_end(ap);
-  cn(x, y, col, b);
-}
-
 int cnWidth(const char* s) {
   if (!s) return 0;
   font();
@@ -111,15 +102,10 @@ void cnFit(int x, int y, int maxW, uint16_t col, const char* s) {
 }
 
 // ── 形状 ────────────────────────────────────────────────
-void fill(int x, int y, int w, int h, uint16_t col) { screen.fillRect(x, y, w, h, col); }
-
 void panel(int x, int y, int w, int h, uint16_t fillCol, uint16_t border, int radius) {
   screen.fillRoundRect(x, y, w, h, radius, fillCol);
   if (border != fillCol) screen.drawRoundRect(x, y, w, h, radius, border);
 }
-
-void dot(int x, int y, int r, uint16_t col) { screen.fillCircle(x, y, r, col); }
-void hline(int x, int y, int w, uint16_t col) { screen.drawFastHLine(x, y, w, col); }
 
 // ── 折行 ────────────────────────────────────────────────
 int wrap(const char* s, int maxW, char (*out)[ROW_LEN], int maxRows) {
@@ -201,7 +187,6 @@ void toast(const char* msg, uint16_t col) {
 }
 
 bool toastActive() { return s_toastUntil && (int32_t)(millis() - s_toastUntil) < 0; }
-void toastClear()  { s_toastUntil = 0; }
 
 void drawToast() {
   if (!toastActive() || !s_toast[0]) return;

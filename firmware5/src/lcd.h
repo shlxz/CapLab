@@ -16,7 +16,6 @@ class Lcd : public lgfx::LGFX_Device {
   bool begin();
 
   void setBright(uint8_t b);
-  uint8_t bright() const { return s_bright; }
 
  private:
   lgfx::Panel_ST7789 _panel;

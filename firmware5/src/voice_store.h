@@ -15,7 +15,6 @@
 namespace vstore {
 
 bool begin();          // 找分区 + 扫头建索引；失败也不致命（只是不能重播）
-bool ready();
 
 /* 存一条。msgId 用来回查，durMs 是时长（写头里，重播时不用再算）。
  * ⚠ 会擦 6 个扇区，实测 150~250ms。**别在播放或录音中间调**，会饿死 I2S。 */
@@ -26,8 +25,6 @@ bool save(uint32_t msgId, const uint8_t* d, size_t n, uint16_t durMs);
 size_t load(uint32_t msgId, uint8_t* out, size_t cap, uint16_t* durMs);
 
 bool has(uint32_t msgId);
-int  count();          // 已存条数
-int  capacity();       // 总槽数
 void info(char* out, size_t cap);   // 一行诊断，给 stat / 串口用
 
 }  // namespace vstore

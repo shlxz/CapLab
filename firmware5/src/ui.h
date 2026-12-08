@@ -25,18 +25,17 @@ void frameBegin();
 void frameEnd();
 
 // ── 文字：全项目只用 efontCN_12 ─────────────────────────
-// 一律逐字符累加 textWidth 绘制，不要一条 drawString 画整串 ——
-// efontCN_12 里 ASCII 与 CJK 的 advance 不一致，数字紧跟汉字时会互相压。
+// ★ 实现是**整串一次 drawString**，不逐字符画。
+//   逐字符版（每个字一次 drawString + textWidth）在满屏气泡时一帧要 400~470ms：
+//   主循环被压到 2 圈/秒，按键延迟半秒、录音断供（实测"按住只录到 0.16 秒"）。
+//   整串一次绘制后一帧降到几十毫秒。中英混排的字距由库自己排（比手工逐字紧 1px），
+//   这个可以接受 —— 这台设备没有 PSRAM，靠逐字绘制的慢帧会直接拖死音频。
 void cn(int x, int y, uint16_t col, const char* s);
-void cnf(int x, int y, uint16_t col, const char* fmt, ...);
 int  cnWidth(const char* s);
 void cnFit(int x, int y, int maxW, uint16_t col, const char* s);
 
 // ── 形状 ──────────────────────────────────────────────
-void fill(int x, int y, int w, int h, uint16_t col);
 void panel(int x, int y, int w, int h, uint16_t fillCol, uint16_t border, int radius = 4);
-void dot(int x, int y, int r, uint16_t col);
-void hline(int x, int y, int w, uint16_t col);
 
 // ── 折行 ──────────────────────────────────────────────
 constexpr int ROW_LEN = 72;      // 72 字节 ≈ 24 汉字，远大于 224px 能排的 18 个
@@ -51,7 +50,6 @@ void statusBar(const char* idHex, const char* mid, bool online, int bat);
 void toast(const char* msg, uint16_t col);
 void drawToast();
 bool toastActive();
-void toastClear();
 
 // ── 电量（CW2017 @0x63）───────────────────────────────
 // 缓存 15 秒：每次读 I2C，聊天页 200ms 重绘一次，等于每秒读五次总线，

@@ -5,8 +5,7 @@
 namespace cfg {
 
 // 出包前改这里：splash、状态条、stat 命令共用
-constexpr const char* FW_NAME    = "CapTalk";
-constexpr const char* FW_VERSION = "0.1.28";
+constexpr const char* FW_VERSION = "0.1.29";
 
 constexpr int W = 240;
 constexpr int H = 135;
@@ -18,11 +17,6 @@ constexpr int FOOT_H   = 22;   // 底部输入/提示区
 constexpr int FOOT_Y   = H - FOOT_H;        // 113
 constexpr int BODY_H   = FOOT_Y - BODY_Y;   // 96
 constexpr int LINE_H   = 15;
-constexpr int BODY_LINES = BODY_H / LINE_H; // 6
-
-// 兼容旧名（状态提示条）
-constexpr int HINT_Y = FOOT_Y;
-constexpr int HINT_H = FOOT_H;
 
 // RGB888 -> RGB565
 constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {

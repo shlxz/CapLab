@@ -17,7 +17,6 @@
 #include <esp_wifi.h>      // 诊断：sniff（混杂模式抓包）
 #include <esp_system.h>     // esp_random()：生成配对码
 #include <cmath>
-#include <cstdarg>
 #include <cstring>
 
 #include "cfg.h"
@@ -54,7 +53,7 @@ static bool        s_selfLoop = false;
 static constexpr uint32_t kVoiceSec  = 3;      // 缓冲上限对应的档位上限，别再往上加
 static constexpr size_t   kUlawMax   = kVoiceSec * 8000;
 /* 实际录音长度做成可调（设置页）：安静屋子 1 秒够，嘈杂环境要 2~3 秒。
- * 上限锁死在 kVoiceSec，因为 s_buf 是按 4 秒分配的，超了就踩内存。 */
+ * 上限锁死在 kVoiceSec，因为 s_buf 是按 3 秒（kVoiceSec）分配的，超了就踩内存。 */
 static uint32_t s_voiceSec = 3;
 static uint8_t* s_lastVoice = nullptr;      // 最后一条收到的语音（μ-law）
 static size_t   s_lastVoiceLen = 0;
@@ -496,7 +495,7 @@ static void sendBeacon() {
   // 没设昵称就不带 name 字段（nameLen=0），对端退回显示 447F
   const char* nm = s_nick;
   size_t n = proto::packBeacon(buf, sizeof buf, s_selfId, s_group,
-                               1, 0x07, (uint8_t)kVoiceSec, 0x01, 3072,
+                               1, 0x07, (uint8_t)kVoiceSec, 0x01, proto::MAX_BODY,
                                nm, (uint8_t)strlen(nm),
                                proto::TTL_DEFAULT, true);
   if (n) enow::sendBcast(buf, n);
@@ -645,7 +644,8 @@ static void pumpOut(uint32_t now) {
  *
  * 离线也照收（存草稿）——这是个随身设备，大部分时候对方不在射频范围内。
  * 「写完先存着，一见到人就自动发」比「按 ENTER 弹个错误把字退回来」有用得多。
- * 草稿只在本次开机内有效：s_out 不进 NVS（重启丢草稿，但消息正文在历史里）。 */
+ * 草稿会落盘（NVS key `out`，见 outSave/outLoad），重启后仍留在发件箱里；
+ * 已发出的（DONE）不落盘，它们已经在历史（msgs）里了。 */
 static bool queueText(uint8_t kind, const char* t, size_t n) {
   const bool online = enow::up();
   if (online && (!s_peerAt || (uint32_t)(millis() - s_peerAt) >= 15000)) {
@@ -730,16 +730,6 @@ static void toast(const char* s, uint16_t col, uint32_t ms) {
   s_toastCol = col;
   s_toastUntil = millis() + ms;
   s_dirty = true;
-}
-
-static const char* stateIcon(uint8_t st) {
-  switch (st) {
-    case OS_PENDING: return ".";
-    case OS_SENDING: return "o";
-    case OS_DONE:    return "v";
-    case OS_FAIL:    return "!";
-  }
-  return "";
 }
 
 // ================================================================ 设置页
@@ -1084,7 +1074,7 @@ static void recordVoice(uint32_t sec = 0) {
   if (sec < 1) sec = 1;
   if (sec > kVoiceSec) sec = kVoiceSec;
   size_t samples = (size_t)codec::RATE * sec;
-  if (samples * 2 > s_cap * 2) samples = s_cap;
+  if (samples > s_cap) samples = s_cap;
   int16_t* pcm = s_buf + 2;                 // byte offset 4
   if (!recPcm(pcm, samples)) {
     Serial.printf("voice 拒绝: 采集失败 mic=%d cap=%u 样本=%u\n",
@@ -1120,7 +1110,7 @@ static void playLastVoice() {
   if (g_link.busy()) { toast("正在发送，稍等", cfg::WARN); return; }
   // 解码到 s_buf（最多 48KB，s_buf 有 80KB）
   size_t n = s_lastVoiceLen;
-  if (n * sizeof(int16_t) > s_cap * sizeof(int16_t)) n = s_cap;
+  if (n > s_cap) n = s_cap;
   codec::decode(s_lastVoice, n, s_buf);
   s_len = n;
 
@@ -2033,7 +2023,7 @@ static void handle(char* line) {
     if (!g) g = s_group;
     uint8_t buf[48];
     size_t n = proto::packBeacon(buf, sizeof buf, 0x1234, g, 1, 0x07,
-                                 (uint8_t)kVoiceSec, 0x01, 3072,
+                                 (uint8_t)kVoiceSec, 0x01, proto::MAX_BODY,
                                  "BFK", 3, proto::TTL_DEFAULT, true);
     if (n) enow::inject(buf, n);
     Serial.printf("bfake g=%u\n", (unsigned)g);
@@ -2142,7 +2132,7 @@ void setup() {
 
   if (!ui::begin()) Serial.println("ui::begin 失败");
 
-  /* 4 秒就够：语音条只用 3 秒（48KB PCM → 24KB μ-law），
+  /* 语音条只用 3 秒（48KB PCM → 24KB μ-law），
    * 再往上要的每一秒都是 16KB 内部 RAM，而没有 PSRAM 可借。 */
   /* 语音缓冲就按 3 秒开（kVoiceSec），别再多给。
    * 原来开 4 秒是留余量，但上线后堆只剩 30KB，多出来的 16KB 白占着——
