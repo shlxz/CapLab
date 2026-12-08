@@ -14,6 +14,10 @@
 namespace codec {
 
 constexpr uint8_t CODEC_ULAW = 1;      // 规范 §3 的 codecs bit0
+// 协议层采样率：8kHz μ-law，与 Cardputer 版互通，不能改。
+// ⚠ 硬件采样率是另一件事（audio.cpp 的 kHwRate = 16000，官方 BSP 的默认值）：
+//    codec 内部 DAC 在 16k 下过采样率才正常，8k 时重建滤波器工作点很差。
+//    两者由播放/录音路径上的 2× 插值、2× 抽取衔接，协议字节流仍是 8k。
 constexpr int     RATE       = 8000;
 
 // 语音条的 body 布局：[durMs:2 LE][codec:1][reserved:1][payload...]

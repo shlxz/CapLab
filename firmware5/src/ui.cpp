@@ -60,22 +60,16 @@ void frameEnd()   { screen.endWrite(); }
 void clear(uint16_t c) { screen.fillScreen(c); }
 
 // ── 文字 ────────────────────────────────────────────────
+// ★ 一次 drawString 画完整串，**不要逐字符画**。
+//   逐字符版本（每个字一次 drawString + textWidth）在满屏气泡时一帧要 400~470ms：
+//   主循环被压到 2 圈/秒，按键延迟半秒、录音断供（实测就是"按住只录到 0.16 秒"）。
+//   换成整串一次绘制后一帧降到几十毫秒。唯一的代价是中英混排的字距由库自己排，
+//   比手工逐字紧 1px——这个可以接受，慢半秒不行。
 void cn(int x, int y, uint16_t col, const char* s) {
-  if (!s) return;
+  if (!s || !*s) return;
   font();
   screen.setTextColor(col);
-  int cx = x;
-  for (const char* p = s; *p;) {
-    const int n = utf8Len((unsigned char)*p);
-    char one[8] = {0};
-    int avail = 0;
-    for (int i = 0; i < n && p[i]; i++) avail++;
-    if (avail == 0) break;
-    memcpy(one, p, (size_t)avail);
-    screen.drawString(one, cx, y);
-    cx += screen.textWidth(one);
-    p += avail;
-  }
+  screen.drawString(s, x, y);
 }
 
 void cnf(int x, int y, uint16_t col, const char* fmt, ...) {

@@ -3,12 +3,13 @@
 // 竖屏不是把 240x135 横过来就完事：横屏是"一行能放 18 个汉字"，竖屏是"能放 15 行"。
 // 所以聊天页从"宽而矮"变成"窄而高"，气泡宽度变窄、可容纳的消息条数翻倍。
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 
 namespace cfg {
 
 constexpr const char* FW_NAME = "CapTalk";
-constexpr const char* FW_VERSION = "0.1.0";
+constexpr const char* FW_VERSION = "0.3.80";
 
 constexpr int W = 240;
 constexpr int H = 320;
@@ -54,5 +55,16 @@ constexpr int VOICE_BUF = 8000 * VOICE_MAX_SEC;
 // 原来这里写 6144，而 3 秒语音是 24004 字节 —— 每一条语音都会被分片层
 // 当"超容量"丢掉，而且日志上看不出是收不全还是根本没在收。
 constexpr int RX_CAP = VOICE_BUF + 1024;
+
+/* 一条语音条的**整条载荷**（4 字节头 + 音频）装不装得下。
+ *
+ * 判据必须「减去头再比 VOICE_BUF」。整条录满 3 秒 = 24000 音频 + 4 头 = 24004，
+ * 拿 24004 直接比 VOICE_BUF(24000) 会差 4 个字节，**恰好录满的那条被整条丢掉**；
+ * 而 1.5 秒、2 秒的一直好，所以这个 bug 只在按住满 3 秒时出现
+ * （现场表现：对方 rxMsgs+1、rxfrag 一路涨，屏幕上什么都没有）。
+ * 抽成 constexpr 让主机自检能直接断言，不再靠"记得减头"。 */
+constexpr bool voicePayloadFits(size_t payload) {
+  return payload > 4 && (payload - 4) <= (size_t)VOICE_BUF;
+}
 
 }  // namespace cfg

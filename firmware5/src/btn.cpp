@@ -34,7 +34,10 @@ void push(uint8_t id, uint8_t kind) {
 }
 
 int rawToKey(int mv) {
-  if (mv <= 0 || mv >= bsp::BTN_MV_RELEASED_MIN) return -1;   // 松开 / 没接
+  // 注意这里是 `mv < 0`，不是 `mv <= 0`：官方 BSP 标的是「上键 = 0mV」，
+  // 而窗口第一档就是 [0, 150)。写成 <= 0 等于把上键的合法值自己排除掉，
+  // ADC 噪声一落到 0，上键就永远没反应（下面 rawToKey 也会静默返回 -1）。
+  if (mv < 0 || mv >= bsp::BTN_MV_RELEASED_MIN) return -1;     // 松开 / 没接
   for (int i = 0; i < bsp::BTN_COUNT; i++) {
     if (mv >= bsp::BTN_MV[i][0] && mv < bsp::BTN_MV[i][1]) return i;
   }

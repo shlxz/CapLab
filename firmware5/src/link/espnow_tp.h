@@ -52,6 +52,9 @@ struct Stats {
   uint32_t rx = 0;
   uint32_t rxDrop = 0;       // 队列满 / 长度不对
   uint32_t bytes = 0;
+  int32_t  lastErr = 0;      // 最近一次 esp_now_send 的返回码（诊断 C3 发不出去）
+  int32_t  initRc = 0;       // begin() 里 esp_now_init / add_peer 的返回码
+  int32_t  lastStatus = -1;  // 发送回调收到的原始状态值
 };
 Stats stats();
 

@@ -19,6 +19,10 @@ Lcd::Lcd() {
     c.pin_sclk = bsp::LCD_SCLK;
     c.pin_mosi = bsp::LCD_MOSI;
     c.pin_miso = -1;
+    // ⚠ DC 属于 Bus_SPI，不属于 Panel —— 这一行漏掉就是「背光亮、全黑」：
+    // 默认 pin_dc = -1 时 dc_control() 只写一个 dummy 寄存器，面板收到的
+    // 每个字节都被当成命令，永远进不了 data 状态，一个像素都画不出来。
+    c.pin_dc = bsp::LCD_DC;
     _bus.config(c);
   }
 

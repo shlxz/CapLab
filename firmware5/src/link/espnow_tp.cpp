@@ -48,6 +48,7 @@ static void onRecv(const uint8_t* mac, const uint8_t* data, int len) {
 
 static void onSent(const uint8_t* mac, esp_now_send_status_t status) {
   (void)mac;
+  s_st.lastStatus = (int32_t)status;
   if (status == ESP_NOW_SEND_SUCCESS) s_st.txOk++;
   else                                s_st.txFail++;
 }
@@ -64,9 +65,19 @@ bool begin(uint8_t channel) {
 
   WiFi.mode(WIFI_STA);
   WiFi.disconnect();          // 不连 AP：连了信道就被 AP 锁死
+  /* ★ 必须关掉 modem sleep。默认是 WIFI_PS_MIN_MODEM(=1)，STA 没连 AP 时
+   *   没有 DTIM 可用，芯片按自己的节奏睡；这时 esp_now_send() 照样返回 OK，
+   *   但帧在驱动里被丢掉，发送回调报 FAIL —— 现象就是"RX 完全正常、
+   *   TX 100% 失败"，而 esp_wifi_get_channel/协议/发射功率全都看着没问题。
+   *   S3 上这个坑不明显，C3 上必现。 */
+  esp_wifi_set_ps(WIFI_PS_NONE);
   delay(120);
 
-  if (esp_now_init() != ESP_OK) return false;
+  {
+    const esp_err_t ir = esp_now_init();
+    s_st.initRc = (int32_t)ir;
+    if (ir != ESP_OK) return false;
+  }
 
   // 两台设备必须同信道。不设的话默认跟着 station 配置走（通常是 1）。
   esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE);
@@ -82,7 +93,9 @@ bool begin(uint8_t channel) {
   p.encrypt = false;
   p.ifidx   = WIFI_IF_STA;
   if (!esp_now_is_peer_exist(kBroadcast)) {
-    if (esp_now_add_peer(&p) != ESP_OK) { esp_now_deinit(); return false; }
+    const esp_err_t ar = esp_now_add_peer(&p);
+    s_st.initRc = s_st.initRc * 1000 + (int32_t)ar;   // 千位存 init、个位存 add_peer
+    if (ar != ESP_OK) { esp_now_deinit(); return false; }
   }
 
   s_selfId = macId();
@@ -124,6 +137,7 @@ bool sendBcast(const uint8_t* d, size_t n) {
    * 只重试 2 次——真发不出去就交给协议层重传，别在这儿死等。 */
   for (int attempt = 0; attempt < 2; attempt++) {
     esp_err_t e = esp_now_send(kBroadcast, d, n);
+    s_st.lastErr = (int32_t)e;
     if (e == ESP_OK) {
       s_st.bytes += n;
       delay(2);           // 排空节奏：121 片 ≈ 242ms，让接收方主循环跟得上
