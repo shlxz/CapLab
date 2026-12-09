@@ -42,6 +42,9 @@ static int s_n = 0, s_sel = 0, s_top = 0;
 static Page     s_page = P_LIST;
 static uint8_t  s_chan = cfg::DEF_CHANNEL;
 static bool     s_sdOk = false;
+/* 实际扫到文件的目录。界面上必须显示这个而不是固定的 /apfw ——
+ * 否则卡上没有 /apfw（回退到根目录）时，标题还在骗人。 */
+static const char* s_dirUsed = cfg::DIR;
 
 // 选中文件的元数据
 static char     s_path[48] = {0};
@@ -73,7 +76,9 @@ static Preferences s_prefs;
 // ── 屏幕 ───────────────────────────────────────────────
 static void drawList() {
     ui::clear();
-    ui::header("AP-Flasher  SD /apfw");
+    char hdr[40];
+    snprintf(hdr, sizeof hdr, "AP-Flasher  SD %s", s_dirUsed);
+    ui::header(hdr);
 
     if (!s_sdOk) {
         ui::text(6, 30, cfg::ERR, "SD mount failed", 1);
@@ -83,8 +88,9 @@ static void drawList() {
         return;
     }
     if (s_n == 0) {
-        ui::text(6, 30, cfg::WARN, "no .bin in /apfw", 1);
-        ui::text(6, 46, cfg::DIMFG, "copy *-app.bin there", 1);
+        ui::text(6, 30, cfg::WARN, "no .bin found", 1);
+        ui::text(6, 46, cfg::DIMFG, "put *-app.bin in /apfw", 1);
+        ui::text(6, 60, cfg::DIMFG, "(folder is auto-created)", 1);
         ui::footer("R = rescan");
         return;
     }
@@ -180,6 +186,11 @@ static bool sdMount() {
         for (int hz : {20000000, 10000000, 4000000}) {
             if (SD.begin(cfg::PIN_CS, SPI, (uint32_t)hz)) {
                 Serial.printf("sd=1 clk=%d try=%d\n", hz, attempt);
+                /* 第一次用这张卡时 /apfw 不存在（是全新的卡，用户也没必要为了
+                 * 一个文件夹把卡插到电脑上）。这里自己建一个；已存在时返回 false，
+                 * 属正常情况，不报错也不影响后面的扫描。 */
+                if (!SD.exists(cfg::DIR) && SD.mkdir(cfg::DIR))
+                    Serial.printf("mkdir %s ok\n", cfg::DIR);
                 return true;
             }
             SD.end();
@@ -221,6 +232,7 @@ static void scanFiles() {
             f.close();
         }
         dir.close();
+        if (s_n > 0) s_dirUsed = dirs[d];
     }
     Serial.printf("ls n=%d\n", s_n);
     for (int i = 0; i < s_n; i++)
