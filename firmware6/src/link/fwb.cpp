@@ -187,6 +187,12 @@ void Sender::sendWholeBlock(bool countRetx) {
     (void)vm;
 }
 
+void Sender::forceFail(const char* why) {
+    if (st_ == S_DONE || st_ == S_FAIL) return;   // 已有结论就不覆盖
+    st_ = S_FAIL;
+    fail_ = why;
+}
+
 void Sender::loadBlock(const uint8_t* data, uint32_t len, uint32_t nowMs) {
     if (st_ != S_NEED_BLOCK) return;
     if (len == 0 || len > BLOCK) { st_ = S_FAIL; fail_ = "bad block len"; return; }

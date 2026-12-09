@@ -97,15 +97,33 @@ Launcher 这一侧反而不难：新版 Launcher（≥2.6.x，已支持 Cardpute
 
 > ⚠ 手术不可逆地改变 flash 布局。做完之后，`backup/` 里所有**手术前**的 full.bin 都只能整片刷、不能再作为"OTA 包"使用。出包脚本要按新版分区表生成，不要复用旧包。
 
-### 2.4 回滚（Arduino 框架下的现实做法）
+### 2.4 回滚（已实现：`firmware5/src/bootguard.*`，0.4.7 起）
 
-Arduino-ESP32 预编译库的 sdkconfig 里 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` 是关的，改不动，**所以没有 bootloader 级回滚**。用软件兜底：
+Arduino-ESP32 预编译库的 sdkconfig 里 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` 是关的，改不动，
+**所以没有 bootloader 级回滚**。用应用层兜底，落点是 `bootguard`：
 
-- 切槽前把 `nvs:ota_boot_cnt = 1`（待确认）写入。
-- 新固件启动 → 主循环跑满 5 秒（UI 起画、按键响应正常）→ 把 `ota_boot_cnt` 清 0。
-- 下次上电若读到 `ota_boot_cnt == 1` 且 `ota_pending == 1` → 判定"上次切过去没起来" → `esp_ota_set_boot_partition(旧槽)` + restart。
+| 项 | 值 |
+|---|---|
+| 已知可用槽 | NVS `capboot/lslot`（0=app0，1=ota_1，255=未知） |
+| 失败累积 | NVS `capboot/bad`，每次开机"正在跑的槽 ≠ lslot"就 +1 |
+| 回滚阈值 | `MAX_BAD = 3`（含首次）→ `esp_ota_set_boot_partition(lslot)` + 重启 |
+| 认定可用 | 连续跑满 `COMMIT_MS = 10 s` → `lslot = 当前槽, bad = 0` |
+| 调用点 | `setup()` **第一行**之后（`bootguard::early()`）、`loop()` 开头（`bootguard::poll()`） |
+| 诊断 | 串口 `boot` → `boot cur=0 lslot=0 bad=0/3 pending=0 committed=1` |
 
-代价：最坏情况要黑屏一次、再上电才回退。可接受，且比"变砖要插线"好得多。
+真机黑盒验证（`-DPANIC_TEST=1` 编一个"一启动就重启"的固件推过去）：
+
+```
+CapTalk 0.9.9-panic → bootguard: cur=1 lslot=0 bad=1/3 → 重启
+CapTalk 0.9.9-panic → bootguard: cur=1 lslot=0 bad=2/3 → 重启
+CapTalk 0.9.9-panic → bootguard: cur=1 lslot=0 bad=3/3 → bootguard 回滚 -> 槽 0 @0x020000
+CapTalk 0.4.7      → [vstore] ok 槽=208 已存=96 → ready
+```
+
+**边界（必须知道）**：
+- 新固件至少得跑到 `setup()` 第一行 —— 这段代码在新固件里。所以"整个 app 都进不去"的情况它救不了；
+- 刷进来的是**别人的 app**（不含 bootguard）时也不保护：那台设备从此跑别人的固件，要 USB 回来；
+- 连续 3 次没跑满 10 s 会回滚，含"用户手快连按两次复位"这种误判（代价只是退回旧版，再传一次即可）。
 
 ---
 
@@ -116,7 +134,7 @@ Arduino-ESP32 预编译库的 sdkconfig 里 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENAB
       │  4KB 块读取
       ▼
 [AP-Flasher app  (Launcher 装的 app)]
-      │  FWB v1 帧，ESP-NOW 单播 250B/帧
+      │  FWB v1 帧，ESP-NOW 广播 250B/帧（见 4.1 说明）
       ▼
 [CapTalk Passport 主固件 —— 接收态]
       │  esp_ota_write  → 另一个槽
@@ -140,7 +158,11 @@ Arduino-ESP32 预编译库的 sdkconfig 里 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENAB
 
 现有 `frag.cpp` 是给"消息"用的（200B 载荷 → 8 片/圈 + 整圈 ACK），传 1.16MB 要 8000 条消息，光是消息头与 ACK 风暴就废了。固件传输要一条**专用旁路**，不碰消息分片逻辑。
 
-### 4.1 帧格式（ESP-NOW 单播，单帧上限 250B，实测按 250 用）
+### 4.1 帧格式（ESP-NOW **广播**，单帧上限 250B，实测按 250 用）
+
+> 为什么是广播而不是单播：接收端的 ACK 不需要知道对端 MAC（省掉 peer 注册与清理），
+> 而且两台设备之间只有这一种流量。代价是**同组同信道的第二台已武装的 Passport 也会收到**：
+> 它会跟着收一份、写自己的槽 —— 所以**一次只武装一台**（这是操作约定，不是代码保证）。
 
 **DATA**
 | 偏移 | 长度 | 字段 | 值 |
@@ -250,10 +272,16 @@ Arduino-ESP32 预编译库的 sdkconfig 里 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENAB
 
 ### 6.1 接收状态机
 
-`IDLE → HELLO_RECV → WAIT_CONFIRM(屏上三键确认) → RECEIVING → VERIFY → SWITCH → reboot`
+`IDLE → R_RECV(收块) → R_DONE(校验+切槽) → reboot`，任何失败 → `R_FAIL`
 
-- 只在 `IDLE` 才接受 HELLO；忙时回 `state=0x03`（拒绝），Cardputer 显示"对方正忙"。
-- 电量 < 40% 直接拒绝（写 flash 中途掉电 = 白干一分钟，还浪费一个槽的擦写寿命）。
+实际实现（`fwb.cpp` / `fwbsrv.cpp`）与本节早期设想的差别，逐条记下来免得以后再对不上：
+
+| 早期设想 | 实际做法 | 原因 |
+|---|---|---|
+| 屏上三键确认才开收 | **取消**，改成设置页「固件接收」决定 120 s 窗口 | 三个键里没有"确认件"这一路；把决定提前到武装时更简单 |
+| 只在 `IDLE` 才接受 HELLO | 已收过 HELLO 的**同一传输**重复 HELLO 只重发 ACK | 否则丢一个 ACK 就整包失败（实测踩过） |
+| 电量 < 40% 拒绝 | **未实现**（`batt` 读数为 0 时无法判定） | 需要先解决 CW2017 在部分板子上不报数的问题 |
+| 忙时回 `state=0x03` | 忙时回 `A_REJECT` | 同上，状态码简化成 5 个 |
 
 ### 6.2 写入与切槽
 
@@ -325,11 +353,12 @@ esp_restart();
 |---|---|---|
 | M0 预研 | ✅ | PMan 布局、SD 挂载、空口吞吐实测见 `AP-Flasher-M0-实测.md` |
 | M1 手术 | ✅ | `app0 0x20000/0x180000` + `ota_1 0x1A0000/0x180000`，spiffs 起点未动，语音存档 intact |
-| M2 单测 | ✅ | H4 **169 项**（含丢帧/乱序/位错/丢 ACK/写失败注入） |
-| M3 Flasher | ✅ | `apflash-1.0.2-app.bin` 962,896 B |
+| M2 单测 | ✅ | H4 **182 项**（含丢帧/乱序/位错/丢 ACK/写失败注入 + 停摆作废 F14） |
+| M3 Flasher | ✅ | `apflash-1.0.4-app.bin` 963,104 B（1.0.0~1.0.3 的历史包都在 `release/`） |
 | **M4 端到端** | ✅ **flash 源** | **20 s / 1.15MB（59 KB/s）**，两轮对开，`otadata seq` 1→2→3 + 版本双向锁定；收完 2 s 自动重启进新固件 |
 | M4 端到端 | ⏳ **SD 源** | 只差用户把 bin 拷进 SD `/apfw/` 并从 Launcher 装一次；半路断掉的恢复路径（F3）已实测 |
-| M5 回归出包 | ✅ | 全量验收 H1~R1 全 PASS（Passport 0.4.5 + Cardputer 0.1.29） |
+| M6 回滚 | ✅ | `bootguard`（0.4.7）：`bad=3/3` 自动退回旧槽，黑盒实测见 `AP-Flasher-M0-实测.md` |
+| M5 回归出包 | ✅ | 全量验收 H1~R1 全 PASS（Passport 0.4.6 那一轮 12/12；0.4.7 见总表） |
 
 验收项对照：**A0-a/b/c/d ✅ · A1 ✅ · A2 ✅**（R1/R2 两轮就是 ota_0↔ota_1 往返）·
 **F1 ⏳（需 SD 卡）· F2 ✅ · F3 ✅（半路打断两轮，见 M4.1）· F4 ✅（三条防呆实测拒发）· F5 ✅（A→B→A）· R1 ✅**

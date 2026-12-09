@@ -365,16 +365,64 @@ SD 读 4 KB 也就几毫秒；发送端自己 `MAX_BLOCK_TRY`×140 ms ≈ 1.4 s 
 | Passport `state=4` | 会话作废（停摆/写失败/被拒），`aborts` 会说明是哪一类 |
 | `slow loop … worst=draw/enow` | 主循环被屏刷/射频阻塞的最长一次，正常量级 |
 
+### M5 回滚黑盒测试：把"过得了校验但起不来"的固件推过去（0.4.7）
+
+前面所有测试都证明"字节写对了"，但**没有一个测过"这版固件根本跑不起来"** ——
+而那是唯一还剩下的变砖路径（SHA 只验字节，不验能不能跑）。`bootguard`（0.4.7）就是补这个。
+
+做法：`-DPANIC_TEST=1` 编一个"进 `setup()` 就 `ESP.restart()`"的固件（版本串 `0.9.9-panic`，
+正式包永不含这段），用 FWB 链路推过去，看它会不会自己退回旧槽。
+
+串口时间线（原始片段）：
+
+```
+fwb 重启进入新固件
+CapTalk 0.9.9-panic (AI Passport / ESP32-C3)
+bootguard: cur=1 lslot=0 bad=1/3
+PANIC_TEST: 立即重启（模拟新固件起不来）
+CapTalk 0.9.9-panic → bootguard: cur=1 lslot=0 bad=2/3 → 重启
+CapTalk 0.9.9-panic → bootguard: cur=1 lslot=0 bad=3/3
+bootguard 回滚 -> 槽 0 @0x020000
+CapTalk 0.4.7 (AI Passport / ESP32-C3)
+[vstore] ok 槽=208 已存=96
+ready
+```
+
+收尾 `boot` 报 `cur=0 lslot=0 bad=0/3 pending=0 committed=1`、`ver=0.4.7`，
+存档 96 条完好。**结论：连续 3 次起不来 → 自动回到上一个可用版本，不再需要 USB。**
+
+顺带撞出一条真实用例：第一次跑时我把 `size` 传错了（少 192 字节），
+接收端 `esp_ota_end` 直接判失败、`aborts=1`、**没有切槽**，设备仍是 0.4.7 ——
+即"截断镜像"这条在真机上也验证过了（对应 F4 的后半）。
+
+---
+
+## 独立审计（干净上下文 agent）发现的问题与处置
+
+| # | 发现 | 严重度 | 处置 |
+|---|---|---|---|
+| 1 | 计划书 2.4 承诺"软件回滚"，但全工程没有 `ota_boot_cnt`/`esp_ota_mark_app_valid` —— 承诺是空的 | **会砖**（新固件过校验却跑不起来 = 只能 USB） | ✅ 实现 `bootguard`（0.4.7）+ 黑盒实测；计划书 2.4 改成实现说明与边界 |
+| 2 | `stepSend()` 里源读不出来只 `return`，`S_NEED_BLOCK` 无超时 → SD 半坏时永远停在发送页、按键无响应 | 需断电 | ✅ 连续 3 次读失败 → `forceFail("source read failed")`（Flasher 1.0.4） |
+| 3 | `A_DONE` 在"校验+切槽"**之前**就回给发送端 → 屏上"It will reboot into the new fw"可能为假；反过来丢了末 ACK 报 FAILED 时"旧固件完好"也可能为假 | 误导 | ✅ 结果页改成"字节全到了，正在校验，过了才重启"；失败页按"是否已发全"分两种说法 |
+| 4 | ESP-NOW 是广播，同组第二台已武装的 Passport 会一起收 | 设计取舍 | ✅ 文档写清"一次只武装一台"（计划书 4.1） |
+| 5 | 四条防呆挡不住"别的 C3 app / bootloader.bin"（`esp_ota_end` 会放行合法 app） | 软砖 | ✅ 文档写明边界；bootguard 也救不了（不含它的固件不会计数） |
+| 6 | `esp_ota_get_next_update_partition` 自写自杀 | 无问题 | IDF 自己返回 `PARTITION_CONFLICT`，代码把它变成 `A_REJECT`（双保险） |
+| 7 | 块索引/`validMask`/末块 4046+50 边界、`uint16_t` 块数 | 无问题 | 已核对，`idx*238+len ≤ 4096`、384 块 fits；仅 `fwb.h` 注释写"366 块"是算错，已改 |
+| 8 | `T_PARTIAL_ACK=55ms` 比 `T_BLOCK_RETRY=140ms` 更早驱动重发，可能吃掉 `MAX_BLOCK_TRY` 预算 | 低 | 保留现状（实测 retx≈5%，没触发上限）；记录待观察 |
+| 9 | `drawList` 里 `s_sel == s_sel` 恒真；`goflash` 在 `s_n>0` 时会覆盖 `s_e[0]` | 整洁 | ✅ 前者已改；后者只影响"开发模式"，保留 |
+
 # 当前状态与唯一缺口
 
 | 项 | 状态 |
 |---|---|
 | M1 分区手术 | ✅ 完成并验证（`part AB=OK`，96 条语音存档完好） |
-| M2 协议单测 | ✅ 169 项全绿（H4） |
-| M3 Flasher 出包 | ✅ `apflash-1.0.0-app.bin` 939KB（另有 1.0.1 含 `goflash`） |
+| M2 协议单测 | ✅ 182 项全绿（H4） |
+| M3 Flasher 出包 | ✅ `apflash-1.0.4-app.bin` 963,104 B（`goflash` 只在开发模式用） |
 | Passport 无键盘进接收态 | ✅ 设置页第 7 项「固件接收」→ 确定（120s 窗口，状态栏倒计时） |
 | Passport 接收进度屏 | ✅ 百分比 + 进度条 + “请勿断电” |
-| **M4 端到端（flash 源）** | ✅ **两轮跑通**，19.8 s / 20.1 s，sha 校验 + 切槽 + 自动重启全对 |
+| 半路断掉的恢复 | ✅ 停摆 10 s 作废会话 + 窗口到期回滚句柄；重发能完整覆盖半写槽（F3） |
+| 起不来自动回滚 | ✅ `bootguard`（0.4.7），`bad=3/3` 退回旧槽，黑盒实测通过 |
+| **M4 端到端（flash 源）** | ✅ 两轮跑通，19.8 s / 20.1 s，sha 校验 + 切槽 + 自动重启全对 |
 | **M4 端到端（SD 源）** | ❌ 未验证 —— 需要用户把 bin 拷进 SD 卡并自己从 Launcher 跑一次 |
 
 **剩下的只有一步、而且只有用户能做的**：把 flasher 的 app bin 和目标 Passport bin

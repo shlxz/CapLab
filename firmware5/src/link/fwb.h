@@ -135,6 +135,9 @@ public:
     uint8_t blobId() const { return blob_; }
     uint32_t nextOff() const { return nextOff_; }
     const char* failReason() const { return fail_; }
+    /* 由上层判定的失败（源读不出来：SD 半坏/被拔、裸 flash 地址越界）。
+     * 不能让上层自己去改状态 —— 状态机内部还有 deadline_，只能从这里进。 */
+    void forceFail(const char* why);
 
     // 统计（对应 Passport 侧 `fwb` 判据的发送端版本）
     uint32_t framesSent = 0;      // 总帧数（含重发）

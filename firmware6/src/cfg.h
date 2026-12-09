@@ -5,7 +5,7 @@
 
 namespace cfg {
 
-constexpr const char* FW_VERSION = "1.0.3";
+constexpr const char* FW_VERSION = "1.0.4";
 
 // 屏幕（Cardputer ADV 是 240×135 横屏）
 constexpr int W = 240;

@@ -37,6 +37,7 @@
 #include "btn.h"
 #include "cfg.h"
 #include "codec.h"
+#include "bootguard.h"
 #include "fwbsrv.h"
 #include "lcd.h"
 #include "link/espnow_tp.h"
@@ -1772,6 +1773,7 @@ static void cmdLine(char* line) {
 
   if (!strcmp(line, "ver")) { Serial.printf("ver=%s\n", cfg::FW_VERSION); return; }
   if (!strcmp(line, "part")) { cmdPart(); return; }
+  if (!strcmp(line, "boot")) { bootguard::cmdStat(); return; }
   if (!strcmp(line, "ota")) { cmdOta(); return; }
   // ★ 必须前缀匹配：写成 !strcmp(line,"fwb") 时 line+3 永远是空串，
   //   `fwb arm` / `fwb off` 根本到不了 fwbCmd，全部落到末尾的 `?`。
@@ -2639,6 +2641,18 @@ void setup() {
   Serial.begin(115200);
   delay(200);
   Serial.printf("\n%s %s (AI Passport / ESP32-C3)\n", cfg::FW_NAME, cfg::FW_VERSION);
+  /* 必须在最前面：这一版要是起不来（panic/重启），只有它能数清是第几次，
+   * 数够了就把 boot 切回上一个可用槽。放在 loadCfg/屏幕之后就已经太晚了。 */
+  bootguard::early();
+#ifdef PANIC_TEST
+  /* 黑盒测试专用：能过一个字的校验，但一启动就重启 ——
+   * 专门用来验证 bootguard 到底会不会把 boot 切回去。
+   * 只在 -DPANIC_TEST=1 时编进来，正式包永远不含这段。 */
+  Serial.println("PANIC_TEST: 立即重启（模拟新固件起不来）");
+  Serial.flush();
+  delay(400);
+  ESP.restart();
+#endif
 
   loadCfg();
 
@@ -2708,6 +2722,8 @@ void loop() {
 
   serialTick();
   markSlow("serial");
+  bootguard::poll(now);        // 跑够 COMMIT_MS 才把当前槽记为可用
+  markSlow("bootguard");
   enow::poll();
   markSlow("enow");
   fwbsrv::poll(now);

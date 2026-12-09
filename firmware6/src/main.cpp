@@ -66,6 +66,7 @@ static bool     s_fromFlash = false;
 static uint32_t s_flashAddr = 0;
 static uint32_t     s_t0 = 0, s_lastUi = 0, s_txBytes = 0;
 static uint8_t      s_blob = 0;
+static uint8_t      s_srcFail = 0;      // 连续读源失败次数（≥3 判失败，见 stepSend）
 
 static Preferences s_prefs;
 
@@ -107,7 +108,7 @@ static void drawList() {
 
     // 选中项的体检结果（不点进去也知道能不能发）
     const int yb = 20 + rows * 15 + 2;
-    if (s_metaOk && strcmp(s_path, "") != 0 && s_sel == s_sel) {
+    if (s_metaOk && strcmp(s_path, "") != 0) {
         ui::text(4, yb, cfg::OK, "OK: C3 app, <=1.5MB", 1);
     } else if (s_why[0]) {
         ui::text(4, yb, cfg::ERR, s_why, 1);
@@ -149,8 +150,10 @@ static void drawResult() {
     ui::header(ok ? "AP-Flasher  SENT" : "AP-Flasher  FAILED");
     ui::text(6, 30, ok ? cfg::OK : cfg::ERR, ok ? "transfer complete" : "transfer failed", 2);
     if (ok) {
-        ui::text(6, 60, cfg::FG, "Passport is writing + verifying.", 1);
-        ui::text(6, 74, cfg::FG, "It will reboot into the new fw.", 1);
+        /* 说实话：A_DONE 是在接收端"整包校验 + 切槽"**之前**就回给发送端的，
+         * 所以这里只能保证"字节全到了"，不能保证"已经换好了"。 */
+        ui::text(6, 60, cfg::FG, "Passport got all bytes. Verifying.", 1);
+        ui::text(6, 74, cfg::FG, "It reboots only if the check passes.", 1);
         ui::textf(6, 92, cfg::DIMFG, 1, "%lu KB in %lus",
                   (unsigned long)(s_size / 1024),
                   (unsigned long)((millis() - s_t0) / 1000));
@@ -160,9 +163,11 @@ static void drawResult() {
          * （发射侧间歇性故障），重启就好。现场最可能做错的动作是反复按发送、
          * 或者去怀疑镜像和分区 —— 所以直接把正确动作写在屏上。 */
         const bool helloTo = (strcmp(s_tx.failReason(), "hello timeout") == 0);
+        const bool allBytes = (s_tx.nextOff() >= s_size);
         ui::text(6, 78, cfg::DIMFG,
                  helloTo ? "reboot Passport, then arm again"
-                         : "old firmware on Passport is intact", 1);
+                 : allBytes ? "all bytes sent: it may have switched"   // 末 ACK 丢了，接收端可能已经成功
+                            : "old firmware on Passport is intact", 1);
         ui::text(6, 92, cfg::DIMFG, "(A/B slots: nothing was erased)", 1);
     }
     ui::footer("R = reboot to Launcher");
@@ -400,7 +405,18 @@ static void stepSend() {
             s_tx.loadBlock(s_blk, 0, now);
         } else {
             const int r = readSrc(off, s_blk, len);
-            if (r <= 0) { s_tx.poll(now); return; }
+            if (r <= 0) {
+                /* 源读不出来必须**有限次就收工**：SD 半坏、卡被拔、裸 flash 地址越界
+                 * 都会走到这里，而 S_NEED_BLOCK 没有自己的超时 —— 老写法只是
+                 * 每轮 poll 一下再 return，于是永远停在发送页、按键也不响应，
+                 * 只能断电。3 次读不出就判失败（重试间隔由主循环 2ms 兜着）。 */
+                if (++s_srcFail >= 3) {
+                    s_tx.forceFail("source read failed");
+                }
+                s_tx.poll(now);
+                return;
+            }
+            s_srcFail = 0;
             s_tx.loadBlock(s_blk, (uint32_t)r, now);
         }
     }
