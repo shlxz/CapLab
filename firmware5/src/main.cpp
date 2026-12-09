@@ -27,6 +27,8 @@
 #include <esp_wifi.h>
 #include <esp_phy_init.h>
 #include <nvs_flash.h>     // esp_random()：生成配对码
+#include <esp_ota_ops.h>   // ota：当前槽 / 下一个可写槽（A/B 手术后的诊断）
+#include <esp_partition.h>
 #include <Wire.h>
 #include <math.h>
 #include <string.h>
@@ -35,6 +37,7 @@
 #include "btn.h"
 #include "cfg.h"
 #include "codec.h"
+#include "fwbsrv.h"
 #include "lcd.h"
 #include "link/espnow_tp.h"
 #include "link/frag.h"
@@ -546,6 +549,11 @@ static void handleBeacon(const proto::Frame& f) {
 }
 
 static void onFrame(const uint8_t* d, size_t n) {
+  // ★ FWB 固件传输旁路优先：它用 0xF7/0xF8/0xF9 三种 magic，
+  //   与 chat 协议（0xC1 起步）不会撞。不先拦，固件帧会被当垃圾消息解析。
+  //   注意这里已经在主循环里（enow::poll 的回调），写 flash 是安全的。
+  if (fwbsrv::onFrame(d, n, millis())) return;
+
   proto::Frame f;
   if (proto::parse(d, n, f)) {
     // ★ 自己的帧一律不收。广播发出去之后会被对端**中继回来**（relay 是协议特性），
@@ -778,6 +786,11 @@ static void drawChat() {
   else if (s_peerAt) snprintf(mid, sizeof mid, "%s ch%u", s_peerNick[0] ? s_peerNick : "在线", (unsigned)s_chan);
   else snprintf(mid, sizeof mid, "g%u ch%u", (unsigned)s_group, (unsigned)s_chan);
 
+  /* 固件接收态必须**在聊天页上看得见**：这是三个键里唯一能表达的状态，
+   * 用户进了设置点完"固件接收"回到聊天页，如果屏幕毫无变化，
+   * 他会以为没生效、再点一遍，或者在 Cardputer 那边干等。 */
+  if (fwbsrv::armed()) snprintf(mid, sizeof mid, "刷机就绪 %lus", (unsigned long)fwbsrv::armLeftSec());
+
   ui::statusBar(idbuf, mid, s_online && s_linkUp, ui::battery());
 
   // 消息区：从最新往回堆，直到顶部
@@ -845,6 +858,40 @@ static void drawChat() {
 // 底部浮条：独立成函数，因为**说话期间只重画这一条**。
 // 整屏重绘实测要 250ms（8 个气泡 + efont 中文），若每圈都整屏重绘，主循环只剩
 // 4 圈/秒，录音跟着掉到 1/6 采样 —— 表现为"按住说了 1.5 秒只录到 0.16 秒"。
+/* 接收固件的整屏提示。
+ *
+ * 为什么传输期间**只画这一屏**：写 flash 时 cache 被禁用，这时候去读字体常量
+ * 或者重排 24 条气泡都可能取指失败。这一屏只有几行字和两个方块，是最轻的。
+ * 画在两次 esp_ota_write 之间（单线程，不可能重叠），所以安全。
+ *
+ * 为什么必须有：没有它，用户看到的就是"屏幕卡住不动" —— 而刷机最长要一分钟，
+ * 这一分钟里唯一能做的事就是盯着屏幕，什么都不变等于没有反馈。 */
+static void drawFwRecv() {
+  const uint32_t done = fwbsrv::rxDone();
+  const uint32_t total = fwbsrv::rxTotal();
+  const int pct = total ? (int)((uint64_t)done * 100 / total) : 0;
+
+  ui::frameBegin();
+  ui::clear(cfg::BG);
+  ui::cn(16, cfg::BODY_Y + 40, cfg::ACCENT, "接收固件");
+
+  char b[32];
+  snprintf(b, sizeof b, "%d%%", pct);
+  ui::cn(16, cfg::BODY_Y + 70, cfg::TEXT, b);
+
+  const int bw = cfg::W - 32;
+  screen.fillRect(16, cfg::BODY_Y + 100, bw, 14, cfg::SURFACE);
+  screen.drawRect(16, cfg::BODY_Y + 100, bw, 14, cfg::LINE);
+  if (total) screen.fillRect(17, cfg::BODY_Y + 101, (bw - 2) * pct / 100, 12, cfg::ACCENT);
+
+  snprintf(b, sizeof b, "%lu / %lu KB", (unsigned long)(done / 1024),
+           (unsigned long)(total / 1024));
+  ui::cn(16, cfg::BODY_Y + 122, cfg::MUTED, b);
+  ui::cn(16, cfg::BODY_Y + 150, cfg::MUTED, "写入后会自动校验");
+  ui::cn(16, cfg::BODY_Y + 170, cfg::WARN, "请勿断电");
+  ui::frameEnd();
+}
+
 static void drawChatBar(bool force);   // drawChat 在下面调它
 
 /* 浮条分「静态」和「动态」两半。
@@ -990,8 +1037,8 @@ static void drawSet() {
 
   /* 7 行。BODY_H 是 244，rowH 30 → 210，放得下。
    * 配对码排在"关于"之前，因为它是设置里唯一一台设备上改不了、必须去另一台改的项。 */
-  const char* label[] = {"组号", "信道", "音量", "息屏", "配对码", "清空历史", "关于"};
-  const int n = 7;
+  const char* label[] = {"组号", "信道", "音量", "息屏", "配对码", "清空历史", "固件接收", "关于"};
+  const int n = 8;
   const int rowH = 30;
   const int top = cfg::BODY_Y + 4;
 
@@ -1021,7 +1068,11 @@ static void drawSet() {
         else             snprintf(vb, sizeof vb, "off");
         break;
       case 5: snprintf(vb, sizeof vb, "→ 长按确定"); break;
-      case 6: snprintf(vb, sizeof vb, "v%s", cfg::FW_VERSION); break;
+      case 6:
+        if (fwbsrv::armed()) snprintf(vb, sizeof vb, "%lus", (unsigned long)fwbsrv::armLeftSec());
+        else                 snprintf(vb, sizeof vb, "→ 确定");
+        break;
+      case 7: snprintf(vb, sizeof vb, "v%s", cfg::FW_VERSION); break;
     }
     ui::cnFit(140, y + 6, cfg::W - 150, sel ? cfg::TEXT : cfg::MUTED, vb);
   }
@@ -1388,7 +1439,7 @@ static void onSetBtn(const btn::Ev& e) {
   }
   if (e.kind == btn::PRESS && e.id == btn::OK) { s_okAt = millis(); return; }
   if (e.kind == btn::PRESS && e.id == btn::UP) { if (s_setSel > 0) --s_setSel; markDirty(); return; }
-  if (e.kind == btn::PRESS && e.id == btn::DOWN) { if (s_setSel < 6) ++s_setSel; markDirty(); return; }
+  if (e.kind == btn::PRESS && e.id == btn::DOWN) { if (s_setSel < 7) ++s_setSel; markDirty(); return; }
   if (e.kind == btn::LONG && e.id == btn::UP) { s_page = P_CHAT; markDirty(); return; }
   if (e.kind == btn::RELEASE && e.id == btn::OK) {
     /* 配对码这一行**不进入编辑态**：这台只有上/下/确定，输不了 6 位数字。
@@ -1424,6 +1475,21 @@ static void onSetBtn(const btn::Ev& e) {
       s_prefs.end();
       histMark();
       toast("已清空", cfg::OK);
+      markDirty();
+      return;
+    }
+    if (s_setSel == 6) {
+      /* 固件接收：这是**没有键盘的这台设备**唯一能进接收态的入口。
+       * 窗口 120 秒，超时自动关闭；期间聊天页状态栏显示倒计时。
+       * 不常开是为了防止"平时挂着"—— 接收态会真的写 flash。 */
+      if (fwbsrv::armed()) {
+        fwbsrv::disarm();
+        toast("已退出固件接收", cfg::WARN);
+      } else {
+        fwbsrv::arm(120000);
+        toast("等待接收 120s", cfg::OK);
+        s_page = P_CHAT;          // 倒计时画在聊天页状态栏上，回那儿才看得见
+      }
       markDirty();
       return;
     }
@@ -1608,6 +1674,95 @@ static void cmdStat() {
   Serial.printf("uptime=%lus\n", (unsigned long)(millis() / 1000));
 }
 
+/* ── 分区手术的诊断命令 ────────────────────────────────────────────────
+ *
+ * part / ota 存在的意义只有一个：**证明设备里现在到底是哪张分区表**。
+ *
+ * 为什么不能只看 `ver=0.4.0`：版本字符串来自 app 镜像，而分区表是另一块
+ * flash（0x8000）。烧过「新 app + 旧分区表」这种半成品时，ver 会老老实实
+ * 报 0.4.0，但 ota_1 根本不存在 —— 一切看起来正常，直到第一次 OTA 失败。
+ * 所以这两个命令打的是**运行时从 flash 读回来的真值**，不是编译期常量。
+ */
+static const char* otaStateName(int s) {
+  switch (s) {
+    case ESP_OTA_IMG_NEW:            return "new";
+    case ESP_OTA_IMG_PENDING_VERIFY: return "pending";
+    case ESP_OTA_IMG_VALID:          return "valid";
+    case ESP_OTA_IMG_INVALID:        return "invalid";
+    case ESP_OTA_IMG_ABORTED:        return "aborted";
+    case ESP_OTA_IMG_UNDEFINED:      return "undef";
+    default:                         return "?";
+  }
+}
+
+static void cmdPart() {
+  static const char* labels[] = {"nvs", "otadata", "phy_init", "app0", "ota_1", "spiffs"};
+  Serial.println("part:");
+  for (size_t i = 0; i < sizeof labels / sizeof labels[0]; i++) {
+    const esp_partition_t* p = esp_partition_find_first(
+        ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY, labels[i]);
+    if (!p) {
+      Serial.printf("  %-9s MISSING\n", labels[i]);
+      continue;
+    }
+    Serial.printf("  %-9s off=0x%06lX size=0x%06lX end=0x%06lX type=%u sub=0x%02X\n",
+                  p->label, (unsigned long)p->address, (unsigned long)p->size,
+                  (unsigned long)(p->address + p->size),
+                  (unsigned)p->type, (unsigned)p->subtype);
+  }
+
+  /* 判据写成一行结论，省得人眼逐行比对 —— 三个数同时对上才算手术成功：
+   *   app0  1.5MB  ·  ota_1 起点 0x1A0000  ·  spiffs 起点仍是 0x320000
+   * 最后一个尤其关键：它证明语音存档没有被迁走。 */
+  const esp_partition_t* a = esp_partition_find_first(
+      ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, NULL);
+  const esp_partition_t* b = esp_partition_find_first(
+      ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, NULL);
+  const esp_partition_t* sp = esp_partition_find_first(
+      ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, NULL);
+  const bool ok = a && b && sp &&
+                  a->size == 0x180000 &&
+                  b->address == 0x1A0000 && b->size == 0x180000 &&
+                  sp->address == 0x320000;
+  Serial.println(ok ? "part AB=OK（双槽就位，spiffs 起点未变）"
+                    : "part AB=FAIL（分区表不是手术后的版本）");
+}
+
+static void cmdOta() {
+  const esp_partition_t* run = esp_ota_get_running_partition();
+  const esp_partition_t* next = esp_ota_get_next_update_partition(NULL);
+  esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
+  const esp_err_t rc = esp_ota_get_state_partition(run, &st);
+  Serial.printf("ota run=%s@0x%06lX state=%s next=%s@0x%06lX\n",
+                run ? run->label : "?",
+                run ? (unsigned long)run->address : 0UL,
+                (rc == ESP_OK) ? otaStateName((int)st) : "undef",
+                next ? next->label : "none",
+                next ? (unsigned long)next->address : 0UL);
+  if (!next) Serial.println("ota 无双槽：烧 OTA 会写到自己身上，禁止");
+}
+
+static void fwbCmd(const char* args) {
+  while (*args == ' ') ++args;
+  if (!*args || !strcmp(args, "stat")) { fwbsrv::cmdStat(); return; }
+  if (!strcmp(args, "arm") || !strncmp(args, "arm ", 4)) {
+    // 默认窗口 120 秒。收完一包会自动退出接收态，但为了允许「这次不行再来一次」，
+    // 窗口内可重复接收；超时自动关，避免忘了关一直挂着。
+    uint32_t sec = 120;
+    if (args[3] == ' ') sec = (uint32_t)atoi(args + 4);
+    if (sec == 0) sec = 120;
+    fwbsrv::arm(sec * 1000u);
+    Serial.printf("fwb arm=%us\n", (unsigned)sec);
+    return;
+  }
+  if (!strcmp(args, "off") || !strcmp(args, "disarm")) {
+    fwbsrv::disarm();
+    Serial.println("fwb armed=0");
+    return;
+  }
+  Serial.println("fwb 用法: fwb | fwb arm [秒] | fwb off");
+}
+
 static void cmdLine(char* line) {
   // 去掉前后空白
   while (*line == ' ') ++line;
@@ -1616,6 +1771,12 @@ static void cmdLine(char* line) {
   if (!*line) return;
 
   if (!strcmp(line, "ver")) { Serial.printf("ver=%s\n", cfg::FW_VERSION); return; }
+  if (!strcmp(line, "part")) { cmdPart(); return; }
+  if (!strcmp(line, "ota")) { cmdOta(); return; }
+  // ★ 必须前缀匹配：写成 !strcmp(line,"fwb") 时 line+3 永远是空串，
+  //   `fwb arm` / `fwb off` 根本到不了 fwbCmd，全部落到末尾的 `?`。
+  //   （0.4.4 的实测现象：`fwb` 有完整输出，`fwb arm 300` 只回一个 ?）
+  if (!strncmp(line, "fwb", 3) && (line[3] == 0 || line[3] == ' ')) { fwbCmd(line + 3); return; }
   if (!strcmp(line, "stat")) { cmdStat(); return; }
   if (!strcmp(line, "barpx")) { cmdBarPx(); return; }
   if (!strcmp(line, "clk")) {
@@ -2549,6 +2710,25 @@ void loop() {
   markSlow("serial");
   enow::poll();
   markSlow("enow");
+  fwbsrv::poll(now);
+  markSlow("fwbpoll");
+
+  /* 固件传输期间收窄主循环：写 flash 时 cache 被禁用，这时候画屏（读字体常量）
+   * 和写语音存档都可能卡住甚至取指失败。只保留收帧、ACK 与按键。
+   * 传输结束补一次整屏重画，否则屏幕上会一直挂着"正在接收"的残影。 */
+  const bool fwbBusy = fwbsrv::busy();
+  {
+    static bool wasFwbBusy = false;
+    if (wasFwbBusy && !fwbBusy) markDirty();
+    wasFwbBusy = fwbBusy;
+  }
+  if (fwbBusy) {
+    if (s_ptt) { audio::recStop(); s_ptt = false; s_pttLong = false; }
+    if (audio::playing()) audio::stopPlay();
+    s_wantPlay = false;
+    static uint32_t fwUiAt = 0;
+    if (after(now, fwUiAt, 300)) { fwUiAt = now; drawFwRecv(); }
+  }
   s_link.tick(now);
   markSlow("link");
   audio::recTick();
@@ -2641,7 +2821,7 @@ void loop() {
   /* 语音存档：等这一条放完、也没在录音时才写 flash。
    * 顺序是"先放后存"，不是"先存后放"——写一槽要擦 6 个扇区（150~250ms），
    * 插在播放中间就是一次 I2S 断供，听起来是破音；插在录音中间就是吞字。 */
-  if (s_pendSaveMsg && !s_ptt && !audio::playing()) {
+  if (s_pendSaveMsg && !s_ptt && !audio::playing() && !fwbsrv::busy()) {
     const uint32_t id = s_pendSaveMsg;
     s_pendSaveMsg = 0;
     const size_t vn = (size_t)s_voiceLen;
@@ -2676,7 +2856,7 @@ void loop() {
     wasToast = nowToast;
   }
   const bool anim = s_ptt || audio::playing() || ui::toastActive();
-  if (s_dirty || (anim && after(now, s_lastDraw, 250))) {
+  if (!fwbsrv::busy() && (s_dirty || (anim && after(now, s_lastDraw, 250)))) {
     if (s_dbgHold) s_dirty = false;      // 自检色块别被 250ms 兜底重绘盖掉
     else draw(now);
   }

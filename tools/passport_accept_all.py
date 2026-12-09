@@ -2,7 +2,7 @@
 """CapTalk Passport 一键验收（把整轮证据压成一条命令）
 
     python tools/passport_accept_all.py               # 全跑（含双机 + 回归）
-    python tools/passport_accept_all.py --host-only    # 只跑不需要板子的四段（H1/H2/H3/P1）
+    python tools/passport_accept_all.py --host-only    # 只跑不需要板子的五段（H1/H2/H3/H4/P1）
     python tools/passport_accept_all.py --rounds 6     # 连发压测轮数（默认 12）
     python tools/passport_accept_all.py --only H1,V1   # 只跑指定阶段
     python tools/passport_accept_all.py --list         # 看阶段清单
@@ -477,11 +477,34 @@ def stage_host_crypto(ctx):
     return bad == 0 and rc == 0, "%d 项通过 / %d 失败" % (good, bad)
 
 
+def stage_host_fwb(ctx):
+    """FWB v1 固件传输协议主机双端模拟（不需板子）。
+
+    为什么单独一个阶段：丢帧、乱序、ACK 丢失、写失败这些分支在真机上极难复现，
+    上真机调一次 = 烧一版固件 + 十几分钟。这里把发送端与接收端放进同一个进程，
+    中间插一个可注入故障的信道，把 160 项判据一次跑完。
+    """
+    exe = os.path.join(TMP, "captalk_test_fwb.exe")
+    rc, err, out, _ = run_stream(
+        ["g++", "-std=gnu++17", "-O1", "-I", "src", "test/test_fwb_host.cpp",
+         "src/link/fwb.cpp", "-o", exe],
+        FW5, 180, "    │ ")
+    if rc != 0:
+        return False, "编译失败" + ("：" + err if err else "")
+    rc, err, out, _ = run_stream([exe], FW5, 180, "    │ ")
+    m = re.search(r"通过 (\d+)，失败 (\d+)", out)
+    if not m:
+        return False, "没拿到汇总行" + ("：" + err if err else "")
+    good, bad = int(m.group(1)), int(m.group(2))
+    return bad == 0 and rc == 0 and good >= 30, "%d 项通过 / %d 失败" % (good, bad)
+
+
 STAGES = [
     # id, 标题, 需要, 函数
     ("H1", "主机自检·协议/分片（不需板子）", "—", stage_host_proto),
     ("H2", "主机自检·Passport 容量（不需板子）", "—", stage_host_passport),
     ("H3", "主机自检·加密向量与篡改（不需板子）", "—", stage_host_crypto),
+    ("H4", "主机自检·FWB 固件传输双端模拟（不需板子）", "—", stage_host_fwb),
     ("P1", "发布包静态自检（字节级）", "—", stage_package),
     ("A0", "Passport 版本 = 源码", "A", stage_ver_a),
     ("A1", "Cardputer 版本 = 源码", "B", stage_ver_b),

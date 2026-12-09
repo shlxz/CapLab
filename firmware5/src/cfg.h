@@ -9,7 +9,7 @@
 namespace cfg {
 
 constexpr const char* FW_NAME = "CapTalk";
-constexpr const char* FW_VERSION = "0.3.81";
+constexpr const char* FW_VERSION = "0.4.6";   // 接收端停摆超时 + 窗口到期作废会话（不再僵在接收态）
 
 constexpr int W = 240;
 constexpr int H = 320;

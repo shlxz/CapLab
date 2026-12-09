@@ -39,3 +39,8 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .venv/
+
+# 工作目录：设备 dump、临时镜像、端到端日志（只留本地）
+temp/
+# flash_passport.py 自动备份的 OEM app0 —— 备份类不入库
+release/passport-oem-app0.bin
