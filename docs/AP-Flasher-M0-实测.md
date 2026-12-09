@@ -425,6 +425,8 @@ ready
 | **M4 端到端（flash 源）** | ✅ 两轮跑通，19.8 s / 20.1 s，sha 校验 + 切槽 + 自动重启全对 |
 | **M4 端到端（SD 源）** | ❌ 未验证 —— 需要用户把 bin 拷进 SD 卡并自己从 Launcher 跑一次 |
 
-**剩下的只有一步、而且只有用户能做的**：把 flasher 的 app bin 和目标 Passport bin
-（都是 `*-app.bin`）拷进 SD 卡的 `/apfw/`，从 Launcher 安装一次 flasher。
+**剩下的只有一步、而且只有用户能做的**：把 flasher 的 app bin 拷到 SD 卡**根目录**
+（Launcher 的 `SD` 菜单一进去就能看到），从 Launcher 安装一次 flasher；
+目标 Passport bin 放 `/apfw/`（1.0.5 起 flasher 第一次运行会自动建这个目录，
+不建也能用——扫描会回退到根目录）。
 装上之后，以后所有 Passport 固件更新都不再需要电脑。
