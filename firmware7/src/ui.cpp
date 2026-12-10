@@ -200,6 +200,105 @@ void drawToast() {
   cnFit(cfg::MARGIN, y + 6, cfg::W - cfg::MARGIN * 2, s_toastCol, s_toast);
 }
 
+// ── 主题色 ──────────────────────────────────────────────
+namespace {
+uint16_t s_accent = cfg::ACCENT;
+}
+
+void     accent(uint16_t c) { s_accent = c; }
+uint16_t accent()           { return s_accent; }
+
+// ── 骨架：顶条 / 底条 / 列表行 ──────────────────────────
+void hdr(const char* title, const char* right) {
+  screen.fillRect(0, 0, cfg::W, cfg::STATUS_H, cfg::SURFACE);
+  screen.drawFastHLine(0, cfg::STATUS_H - 1, cfg::W, cfg::LINE);
+  cn(cfg::MARGIN, 5, s_accent, title);
+  if (right && *right) {
+    const int w = cnWidth(right);
+    cnFit(cfg::W - cfg::MARGIN - (w < 150 ? w : 150), 5, 150, cfg::DIM, right);
+  }
+}
+
+void ftr(const char* l1, const char* l2) {
+  screen.fillRect(0, cfg::BAR_Y, cfg::W, cfg::BAR_H, cfg::SURFACE);
+  screen.drawFastHLine(0, cfg::BAR_Y, cfg::W, cfg::LINE);
+  if (l1) cnFit(cfg::MARGIN, cfg::BAR_Y + 7, cfg::W - cfg::MARGIN * 2, cfg::MUTED, l1);
+  if (l2) cnFit(cfg::MARGIN, cfg::BAR_Y + 24, cfg::W - cfg::MARGIN * 2, cfg::DIM, l2);
+}
+
+void listRow(int y, int h, bool sel, const char* text, const char* right, bool dimTxt) {
+  const int x = cfg::MARGIN;
+  const int w = cfg::W - cfg::MARGIN * 2;
+  if (sel) {
+    panel(x, y, w, h, cfg::SURFACE2, s_accent, 5);
+    screen.fillRect(x, y + 4, 3, h - 8, s_accent);   // 左侧竖条：焦点一眼可见
+  }
+  const uint16_t c = sel ? cfg::TEXT : (dimTxt ? cfg::DIM : cfg::MUTED);
+  cnFit(x + 10, y + (h - 12) / 2, w - 24, c, text);
+  if (right && *right) {
+    const int rw = cnWidth(right);
+    const int rx = x + w - 8 - rw;
+    // 右值最多占一半宽度，别把左边的标题挤没
+    if (rx > x + 60) cnFit(rx, y + (h - 12) / 2, rw, dimTxt ? cfg::DIM : cfg::MUTED, right);
+  }
+}
+
+void bar(int x, int y, int w, int h, int pct, uint16_t fill) {
+  panel(x, y, w, h, cfg::SURFACE2, cfg::LINE, 3);
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
+  const int fw = (int)((int64_t)(w - 4) * pct / 100);
+  if (fw > 0) screen.fillRect(x + 2, y + 2, fw, h - 4, fill);
+}
+
+void scroll(int x, int y, int h, int total, int first, int vis) {
+  if (total <= vis || vis <= 0) return;
+  screen.fillRect(x, y, 3, h, cfg::SURFACE2);
+  int bh = h * vis / total;
+  if (bh < 10) bh = 10;
+  int by = y + (h - bh) * first / (total - vis);
+  screen.fillRect(x, by, 3, bh, s_accent);
+}
+
+void modal(const char* title, const char* l1, const char* l2, const char* okTxt) {
+  const int w = cfg::W - 32;
+  const int h = 116;
+  const int x = (cfg::W - w) / 2;
+  const int y = (cfg::H - h) / 2 - 10;
+  panel(x, y, w, h, cfg::SURFACE2, s_accent, 8);
+  cnFit(x + 12, y + 10, w - 24, s_accent, title);
+  screen.drawFastHLine(x + 12, y + 30, w - 24, cfg::LINE);
+  if (l1) cnFit(x + 12, y + 40, w - 24, cfg::TEXT, l1);
+  if (l2) cnFit(x + 12, y + 58, w - 24, cfg::MUTED, l2);
+  if (okTxt) cnFit(x + 12, y + h - 26, w - 24, cfg::WARN, okTxt);
+}
+
+void tri(int x, int y, int dir, uint16_t col) {
+  if (dir == 0) screen.fillTriangle(x, y + 5, x + 8, y + 5, x + 4, y, col);
+  else          screen.fillTriangle(x, y, x + 8, y, x + 4, y + 5, col);
+}
+
+void dot(int cx, int cy, uint16_t col) {
+  screen.fillCircle(cx, cy, 4, col);
+}
+
+void bigText(int x, int y, uint16_t col, const char* s) {
+  if (!s || !*s) return;
+  screen.setFont(&lgfx::fonts::Font6);
+  screen.setTextDatum(lgfx::textdatum_t::top_left);
+  screen.setTextColor(col);
+  screen.drawString(s, x, y);
+  font();                       // 用完立刻回到 efontCN_12，别把字体状态漏出去
+}
+
+int bigWidth(const char* s) {
+  if (!s || !*s) return 0;
+  screen.setFont(&lgfx::fonts::Font6);
+  const int w = screen.textWidth(s);
+  font();
+  return w;
+}
+
 // ── 电量：CW2017 ────────────────────────────────────────
 // 0x02/0x03 = VCELL（14bit 无符号，1 LSB = 312.5µV）
 // 0x04/0x05 = SOC（16bit；高字节即整数百分比，实测 0..100）

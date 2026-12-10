@@ -18,7 +18,7 @@
 namespace cfg {
 
 constexpr const char* FW_NAME = "Passport Launcher";
-constexpr const char* FW_VERSION = "1.0.2";   // 屏初始化不自创顺序 + setup 卡死自愈（lcnt）
+constexpr const char* FW_VERSION = "2.0.1";   // 新装一包清 bad + 空槽不报容量
 
 constexpr int W = 240;
 constexpr int H = 320;

@@ -51,6 +51,32 @@ void toast(const char* msg, uint16_t col);
 void drawToast();
 bool toastActive();
 
+// ── 主题色（设置里的"外观"）──────────────────────────
+// 所有新界面都用 ui::accent()，不要直接写 cfg::ACCENT ——
+// 否则换主题时总有一半控件不跟着变。
+void     accent(uint16_t c);
+uint16_t accent();
+
+// ── 列表 / 框架（Launcher 2.0 起的统一骨架）──────────
+// 顶条：标题 + 右对齐的小字（版本 / 电量 / 计数）
+void hdr(const char* title, const char* right);
+// 底条：两行操作提示（第二行可空）
+void ftr(const char* l1, const char* l2 = nullptr);
+// 列表行：sel = 高亮；right = 右对齐的值；dimTxt = 置灰（不可用项）
+void listRow(int y, int h, bool sel, const char* text, const char* right, bool dimTxt = false);
+// 进度条：pct 0..100
+void bar(int x, int y, int w, int h, int pct, uint16_t fill);
+// 细滚动条：total/vis/first 用"项"计
+void scroll(int x, int y, int h, int total, int first, int vis);
+// 确认框：盖在内容区中央（调用方负责背景已画好）
+void modal(const char* title, const char* l1, const char* l2, const char* okTxt);
+// 键位图标：dir 0=上 1=下
+void tri(int x, int y, int dir, uint16_t col);
+void dot(int cx, int cy, uint16_t col);
+// 大号拉丁字（启动屏用；只有 ASCII，中文请用 cn）
+void bigText(int x, int y, uint16_t col, const char* s);
+int  bigWidth(const char* s);
+
 // ── 电量（CW2017 @0x63）───────────────────────────────
 // 缓存 15 秒：每次读 I2C，聊天页 200ms 重绘一次，等于每秒读五次总线，
 // 而 ES8311 在同一条线上 —— 偶发争用会把主循环拖住。

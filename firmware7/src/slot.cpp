@@ -90,6 +90,41 @@ void noteInstalled(const char* name, uint32_t size) {
     ensure();
     s_p.putString("name", name ? name : "");
     s_p.putUInt("size", size);
+
+    /* ★ 新装一包就把失败计数清零。
+     * 用户是"主动"装的这包，之前那些没报到的次数不该算在它头上 ——
+     * 否则连刷三次老固件（不认 launcherLink 的那种）就会把 bad 累到 3，
+     * 自动启动被永久关掉，看起来像"启动器坏了"。 */
+    load();
+    if (s_bad) saveBad(0);
+
+    /* 顺手把文件名里的版本号抠出来单存一份：
+     * Arduino 的 esp_app_desc 是写死的 `arduino-lib-builder`（读回验过），
+     * 文件名才是这台设备上唯一的版本来源。解析在 apps::verOf 里，
+     * 这里只做一次（不带 apps.h 依赖，避免循环 include）。 */
+    char ver[16] = {0};
+    if (name) {
+        const char* p = name;
+        char best[16] = {0};
+        auto digit = [](char c) { return c >= '0' && c <= '9'; };
+        for (size_t i = 0; p[i]; ++i) {
+            if (!digit(p[i])) continue;
+            if (i > 0 && (digit(p[i - 1]) || p[i - 1] == '.')) continue;
+            size_t j = i;
+            bool dot = false;
+            while (p[j] && (digit(p[j]) || p[j] == '.')) {
+                if (p[j] == '.') dot = true;
+                ++j;
+            }
+            while (j > i && p[j - 1] == '.') --j;
+            const size_t seg = j - i;
+            if (!dot || seg < 3 || seg >= sizeof best) continue;
+            if (p[j] && (digit(p[j]) || p[j] == '.')) continue;
+            snprintf(best, sizeof best, "%.*s", (int)seg, p + i);
+        }
+        snprintf(ver, sizeof ver, "%s", best);
+    }
+    s_p.putString("ver", ver);
 }
 
 void reset() {

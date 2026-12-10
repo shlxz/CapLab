@@ -3,6 +3,44 @@
 > 目标：Passport 的"接收固件"能力**不再依赖 CapTalk**。
 > 原来它长在 captalk 里，要刷机先得有一份能跑的 captalk、再从它的设置页进接收态；
 > 一旦设备里装的是别的固件（官方 OEM、或者 captalk 被刷坏），就只能插线。
+>
+> **2.0 起它同时是这台设备的门面**：启动屏 → 菜单（启动 / 固件管理 / 无线接收 / 设置 /
+> 分区 / 关于）。骨架对标 M5Launcher，只是把"没有 SD、没有 WiFi、只有三颗键"换成等价物。
+> 当前版本 **2.0.1**。
+
+## 0. 2.0 的界面骨架（先看这节）
+
+五页 + 一个覆盖层，全部直接用 LovyanGFX 写屏（**没有 PSRAM，不许整屏 canvas**）：
+
+| 页 | 内容 | 进法 |
+|---|---|---|
+| 启动屏（`P_MENU` + splash） | 字标 `PASSPORT` / 已装固件名与版本 / 倒计时进度条 / 按键提示 | 上电 |
+| 首页 | 已装固件卡片 + 6 项列表 | 启动屏按任意键 |
+| 固件管理 `page=3` | 名称/版本/大小/状态/槽位/失败次数 + 启动·卸载·返回 | 首页第 2 项 |
+| 设置 `page=4` | 亮度 / 熄屏 / 自动启动 / 信道 / 主题 / 清计数 / 恢复默认 / 返回 | 首页第 4 项 |
+| 分区 `page=5` | 全部分区（label / 地址 / 容量 / 运行·目标标记）+ 滚动条 | 首页第 5 项 |
+| 关于 `page=6` | 固件、版本、**构建日期时间**、槽位、信道、内存、运行时长、电池 | 首页第 6 项 |
+| 接收 `page=1` | 等待态 / 进度条 + 百分比 + KB/s + 剩余时间 / "正在校验 SHA-256" | 首页第 3 项或串口 `arm` |
+| 确认框（覆盖层） | 卸载 / 恢复默认 / 重启 | 危险操作前 |
+
+`page=` 编号刻意沿用 1.0：`0` 首页、`1` 接收、`2` 老"系统信息"（现在等价于关于）。
+验收脚本与 e2e 里读的就是这些数字，**不要为了整齐重排**。
+
+三颗键的语义（全项目统一）：
+
+| 场景 | ▲ / ▼ | ● |
+|---|---|---|
+| 启动屏 | — | 进 Launcher（**任意键**都行，且这一下不参与列表导航）|
+| 列表页 | 移动（长按连发，180ms） | 进入 / 执行 |
+| 设置页 | 移动 | 进入编辑 |
+| 设置·编辑态 | 改值（循环，长按连发） | 完成 |
+| 确认框 | 取消 | 执行 |
+| 接收页 | — | 取消接收 |
+| 关于页 | — | 返回（长按 ● 清失败计数）|
+
+**为什么能"看不见屏也验收"**：这块屏 SPI 只写不读，截不了图。所以固件留了一条
+`key up|down|ok [long]` 的注入通道 + `ui` 状态行（`page/splash/sel/first/edit/confirm`），
+`tools/launcher_ui_test.py` 靠它把 21 项界面断言跑完。改 UI 前后都该跑一遍。
 
 ## 1. 结构
 
@@ -141,7 +179,9 @@ launch -> ota_1 @0x1A0000
 |---|---|
 | Launcher 1.0.0 屏是黑的（`ui::begin` 没调 `screen.begin()`，串口有 `ledc is not initialized`） | 1.0.1 修，但**1.0.1 把 init 放进 `ui::begin` 后整机卡死**（连 USB-JTAG 都不响应，只能断电） |
 | 1.0.2 | 回到 captalk 的调用顺序（main 里 `delay(200)` → `screen.begin()` → `ui::begin()`），并加 `lcnt` 上电自愈（连续两次没走完 setup 就跳过 UI 直接启动 ota_1）—— **2026-12-10 真机通过**，见 4.4 |
-| 无按键验证 | Launcher 的三键菜单尚未用真人按键跑过（串口 `arm`/`launch` 已验） |
+| 无按键验证 | 界面流程用串口 `key` 注入验过 21 项（`tools/launcher_ui_test.py`）；**真人手指按压仍未验**（ADC 三档窗口见 `bsp.h`） |
+| 2.0.0 → 2.0.1 | 2.0.0 全页验收通过；2.0.1 只补三条（新装清 bad / 空槽不报容量 / app 数动态），启动链 + UI 回归 21/21 通过 |
+| ⚠ 老固件会绕过 Launcher | 0.4.7 及更早**没有** `launcherLink`，切过去以后 otadata 停在 ota_1，之后任何复位都直接进它，Launcher 再也不露面。0.4.9+ 才正常。这种固件要换回来只能 USB，或者靠"刷一次就清 bad"别把自己锁死 |
 
 ## 6. 部署
 
@@ -154,3 +194,62 @@ esptool.py --port COMx --chip esp32c3 -b 460800 write_flash \
 
 之后：Cardputer 上的 AP-Flasher 选 bin → 发 → Passport **自己**在 Launcher 里收、
 校验、切槽、重启进新固件。全程不碰电脑、不需要 captalk 参与。
+
+## 7. 2.0 实现笔记（踩过的地方，别重犯）
+
+### 7.1 元数据只能来自文件名
+Arduino 预编译框架把 `esp_app_desc` 写死成 `arduino-lib-builder` / `esp-idf: v4.4.7`
+（从设备上读回 app0 与 ota_1 的描述区，**两个槽一模一样**，实测两次确认）。
+所以"版本号"只有一个来源：刷进来时那个文件名。
+
+- `slot::noteInstalled()` 顺手把 `CapTalk-Passport-0.4.9-app.bin` → `0.4.9` 抠出来存 NVS `plch/ver`
+- `apps::verOf()` 是同一套解析（兜底老记录）
+- 名字里真没有版本（比如 `flash-0x3A0000.bin`）就显示 `v?` / 空，不编造
+
+### 7.2 两个 NVS namespace 必须分开
+| namespace | 装什么 | 写坏的后果 |
+|---|---|---|
+| `plch` | `present/try/bad/lcnt/name/size/ver` | 可能再也进不来（所以要极谨慎） |
+| `plset` | `bri/dim/auto/ch/thm` | 只是观感不对 |
+
+用户随手调的亮度不该和"防砖计数"躺在同一个 blob 里。
+
+### 7.3 卸载只擦 4KB 镜像头
+`apps::uninstall()` = `esp_partition_erase_range(ota_1, 0, 4096)`：
+0xE9 没了，任何启动路径都不会再选它，耗时 <1 秒（整片擦要 20 秒以上，白花 flash 寿命）。
+**绝不处理自己在跑的那个槽**（函数里 `p == self` 直接拒绝）。
+
+### 7.4 新装一包就把 `bad` 清零
+用户主动装的东西，不该背之前那些"没报到"的账。否则连刷三次老固件就把 `bad` 累到 3，
+自动启动被永久关掉，看起来像"启动器坏了"。`slot::noteInstalled()` 里顺手 `saveBad(0)`。
+
+### 7.5 启动屏那一下按键要吞掉
+`s_splash` 为真时任何键只做一件事：退出启动屏 + `s_noAuto=true`，**不参与列表导航**。
+否则用户想"按一下进菜单"，结果光标已经跳到第二项了（UI 回归里第一次就是这么假红的）。
+
+### 7.6 打字机式的重绘纪律
+- 启动屏：整屏画一次，之后每 100ms **只重画倒计时那一条**（`drawSplash(true)`）
+- 接收页：250ms 一帧，速率每 500ms 算一次（`KB/s = Δbytes / Δt`）
+- 其它页：脏标记驱动，不脏不画
+- `fwbsrv::busy()` 期间**一律不画**（写 flash 时 cache 被禁，读常量会崩）
+
+### 7.7 2.0.1 真机记录
+```
+Passport Launcher v2.0.1
+boot note: bad=0
+setup done                       ← 无 LCD init fail
+auto launch → ota_1 @0x1A0000
+CapTalk 0.4.9 … otadata -> launcher … launcher: healthy
+```
+I1 读回 1,058,704 B `sha256 aaef535696f6b9be…` **字节一致**；
+`tools/launcher_ui_test.py` **21/21 PASS**；`apps` 行：
+`app app0 self=1 valid=1 name=Passport Launcher ver=2.0.1` /
+`app ota_1 self=0 valid=1 name=… ver=0.4.9`。
+
+### 7.8 端到端（2.0 的接收页真收了一包）
+```
+recv armed → goflash 0x3A0000 1179216 → done=288 retx=112
+→ fwb 重启进入新固件 → CapTalk 0.4.9 … launcher: healthy
+```
+顺手验了"卸载 → 空槽 → 重新刷回来"整圈：卸载后 `valid=0`、启动屏变成
+"没有可启动的固件"，刷回去以后自动启动恢复。
