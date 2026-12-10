@@ -96,12 +96,51 @@ slot run=ota_1 next=app0 pl=1 try=0 bad=0
 part AB=OK（双槽就位，spiffs 起点未变）
 ```
 
+### 4.4 1.0.2 真机验收（2026-12-10，断电重上电后）
+
+写入 `app0` 用的是 stub `-b 460800`（`--no-stub` 在 1.18MB 时失败），写完立刻 I1 读回比对：
+
+```
+读回：1,033,952 B  sha256 b8f373bf88e555be…
+[PASS] 设备内容 == 发布包，字节一致
+```
+
+`reboot` 一次，完整启动链（`tools/_bootcap2.py COM6 22` 抓的原文）：
+
+```
+Passport Launcher v1.0.2
+boot note: bad=0
+setup done               ← 屏与按键都初始化完了（没有 "LCD init fail"）
+auto launch              ← 6 秒到点
+launch -> ota_1 @0x1A0000
+  CapTalk 0.4.9 ...
+  otadata -> launcher
+  launcher: healthy
+```
+
+端到端（Launcher 收 → 写 ota_1 → 切槽）：
+
+```
+[B] recv armed
+[A] meta ok (flash) addr=0x3A0000 size=1179216
+[A] end st=4 done=288 retx=112 fail=-
+[B] fwb 重启进入新固件
+  CapTalk 0.4.9 ... launcher: healthy
+```
+
+**`goflash` 的地址是 Cardputer 自己 flash 里的存放点（`0x3A0000`），不是 Passport 的槽地址。**
+传 `0x1A0000` 会被判 `not app image`（那个位置在 Cardputer 上是自己的 app）。
+
+`lcnt` 自愈这次没触发（`bad=0`、无"上电自愈"字样）——说明 setup 一次走完；
+它的作用是下次真卡死时第二次上电跳过 UI 直接进 ota_1。
+
+
 ## 5. 已知问题
 
 | 问题 | 状态 |
 |---|---|
 | Launcher 1.0.0 屏是黑的（`ui::begin` 没调 `screen.begin()`，串口有 `ledc is not initialized`） | 1.0.1 修，但**1.0.1 把 init 放进 `ui::begin` 后整机卡死**（连 USB-JTAG 都不响应，只能断电） |
-| 1.0.2 | 回到 captalk 的调用顺序（main 里 `delay(200)` → `screen.begin()` → `ui::begin()`），并加 `lcnt` 上电自愈（连续两次没走完 setup 就跳过 UI 直接启动 ota_1）—— **待验证** |
+| 1.0.2 | 回到 captalk 的调用顺序（main 里 `delay(200)` → `screen.begin()` → `ui::begin()`），并加 `lcnt` 上电自愈（连续两次没走完 setup 就跳过 UI 直接启动 ota_1）—— **2026-12-10 真机通过**，见 4.4 |
 | 无按键验证 | Launcher 的三键菜单尚未用真人按键跑过（串口 `arm`/`launch` 已验） |
 
 ## 6. 部署
