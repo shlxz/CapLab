@@ -9,7 +9,7 @@
 namespace cfg {
 
 constexpr const char* FW_NAME = "CapTalk";
-constexpr const char* FW_VERSION = "0.4.7";   // bootguard：起不来的新固件自动回滚到上一个可用槽
+constexpr const char* FW_VERSION = "0.4.9";   // 有 Launcher 时把接收交给它，并拒绝在 ota_1 上 arm
 
 constexpr int W = 240;
 constexpr int H = 320;

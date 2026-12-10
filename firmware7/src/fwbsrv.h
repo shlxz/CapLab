@@ -1,0 +1,49 @@
+// Passport 侧：FWB 接收 → 写进"另一个" app 槽
+//
+// 为什么必须写另一个槽：esp_ota_write 只能写非运行分区。写自己正在跑的那个槽，
+// 擦除的瞬间就在擦正在执行的代码 → 立刻崩。所以 A/B 双槽是硬前提（M1 分区手术）。
+//
+// 安全闸门（默认关闭）：
+//   `fwb arm` 才接受固件，默认 120 秒窗口，超时自动关。
+//   没 arm 时任何 HELLO 都被 A_REJECT，日常聊天完全不受影响。
+//
+// 三层校验里的前两层在 fwb 内部（帧 CRC、块 bitmap），这一层负责：
+//   · 镜像头检查（首字节 0xE9、chip_id==5）
+//   · esp_ota_end 让 IDF 校验整包结构与校验和
+//   · **读回分区算 SHA-256 与 HELLO 里的对拍** —— 这是唯一能证明"真的写进去了"的一层
+//
+// ⚠ 写 flash 期间 cache 被禁用，主循环不能画屏、不能读 flash 里的常量。
+//   main.cpp 用 fwbsrv::busy() 在传输期间跳过 UI。
+
+#pragma once
+
+#include <stdint.h>
+#include <stddef.h>
+
+namespace fwbsrv {
+
+void init();
+
+// 进入接收态窗口（毫秒）。只在这个窗口内接受固件。
+void arm(uint32_t windowMs = 120000);
+void disarm();
+bool armed();
+uint32_t armLeftSec();      // 剩余秒数（未 arm 返回 0），给界面显示倒计时
+
+// 进度（给接收中的整屏提示用）
+uint32_t rxDone();          // 已确认写入的字节数
+uint32_t rxTotal();         // 本次镜像总字节（未开始为 0）
+
+// 正在接收/写入：主循环应跳过 UI 与音频
+bool busy();
+
+// 在 enow 收帧分发处调用。返回 true = 这帧属于 FWB，已被吃下
+bool onFrame(const uint8_t* d, size_t n, uint32_t nowMs);
+
+// 主循环调用：发 ACK、处理部分块超时、arm 窗口超时
+void poll(uint32_t nowMs);
+
+// 串口诊断 `fwb`：一行 `fwb ...`（口径见计划书 4.6）
+void cmdStat();
+
+}  // namespace fwbsrv

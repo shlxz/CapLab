@@ -5,7 +5,7 @@
 
 namespace cfg {
 
-constexpr const char* FW_VERSION = "1.0.5";
+constexpr const char* FW_VERSION = "1.0.6";   // 补 M5Cardputer.update()：键盘之前完全没刷新（全键无响应）
 
 // 屏幕（Cardputer ADV 是 240×135 横屏）
 constexpr int W = 240;

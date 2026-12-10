@@ -173,6 +173,19 @@ void init() {
 
 void arm(uint32_t windowMs) {
     init();
+    /* ⚠ 运行在 ota_1 时一律拒绝接收。
+     * `esp_ota_get_next_update_partition()` 会返回"非运行槽"，而在这里那就是 app0 ——
+     * 也就是 Passport Launcher 自己。写进去等于把唯一能救命的槽擦掉。
+     * 有 Launcher 的布局下刷机必须由 Launcher 做（captalk 里按"进 Launcher"）。
+     * 这道闸门是第二道保险：即使有人从串口 `fwb arm` 也拒绝。 */
+    {
+        const esp_partition_t* me = esp_ota_get_running_partition();
+        if (me && me->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_1) {
+            s_armed = false;
+            Serial.println("fwb refuse: 运行在 ota_1，接收要用 Launcher");
+            return;
+        }
+    }
     /* 上一包被中断（对端死在半路）时 esp_ota 的句柄还开着。
      * 收在这里，别指望 otaBegin 兜底 —— 那样 s_open 会一直为真，
      * busy() 就一直为真：聊天页不刷新、录音进不去。 */

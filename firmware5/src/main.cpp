@@ -38,6 +38,10 @@
 #include "cfg.h"
 #include "codec.h"
 #include "bootguard.h"
+
+// 与 Passport Launcher 的握手（实现在文件末尾 setup 之前）
+static bool launcherPresent();
+static void  gotoLauncher();
 #include "fwbsrv.h"
 #include "lcd.h"
 #include "link/espnow_tp.h"
@@ -1038,7 +1042,11 @@ static void drawSet() {
 
   /* 7 行。BODY_H 是 244，rowH 30 → 210，放得下。
    * 配对码排在"关于"之前，因为它是设置里唯一一台设备上改不了、必须去另一台改的项。 */
-  const char* label[] = {"组号", "信道", "音量", "息屏", "配对码", "清空历史", "固件接收", "关于"};
+  /* 第 7 项的文字随环境变：装了 Launcher 时它是"进 Launcher"（把控制权交回去），
+   * 没装时才退回老的"固件接收"。同一个位置两种含义，文字必须自己说清楚。 */
+  static char s_lbl6[16] = "固件接收";
+  snprintf(s_lbl6, sizeof s_lbl6, "%s", launcherPresent() ? "进 Launcher" : "固件接收");
+  const char* label[] = {"组号", "信道", "音量", "息屏", "配对码", "清空历史", s_lbl6, "关于"};
   const int n = 8;
   const int rowH = 30;
   const int top = cfg::BODY_Y + 4;
@@ -1071,7 +1079,7 @@ static void drawSet() {
       case 5: snprintf(vb, sizeof vb, "→ 长按确定"); break;
       case 6:
         if (fwbsrv::armed()) snprintf(vb, sizeof vb, "%lus", (unsigned long)fwbsrv::armLeftSec());
-        else                 snprintf(vb, sizeof vb, "→ 确定");
+        else                 snprintf(vb, sizeof vb, "%s", launcherPresent() ? "→ 重启" : "→ 确定");
         break;
       case 7: snprintf(vb, sizeof vb, "v%s", cfg::FW_VERSION); break;
     }
@@ -1480,6 +1488,15 @@ static void onSetBtn(const btn::Ev& e) {
       return;
     }
     if (s_setSel == 6) {
+      /* 装了 Launcher 时，接收固件交给它做，这里只负责把控制权交回去。
+       * ⚠ 绝不能在 ota_1 上 arm：运行在 ota_1 时 esp_ota_get_next_update_partition()
+       * 返回的是 app0 —— 那正是 Launcher 自己，写进去等于把唯一能救命的东西擦掉。 */
+      if (launcherPresent()) {
+        toast("重启进 Launcher", cfg::OK);
+        markDirty();
+        gotoLauncher();
+        return;
+      }
       /* 固件接收：这是**没有键盘的这台设备**唯一能进接收态的入口。
        * 窗口 120 秒，超时自动关闭；期间聊天页状态栏显示倒计时。
        * 不常开是为了防止"平时挂着"—— 接收态会真的写 flash。 */
@@ -1774,6 +1791,24 @@ static void cmdLine(char* line) {
   if (!strcmp(line, "ver")) { Serial.printf("ver=%s\n", cfg::FW_VERSION); return; }
   if (!strcmp(line, "part")) { cmdPart(); return; }
   if (!strcmp(line, "boot")) { bootguard::cmdStat(); return; }
+  if (!strcmp(line, "home")) {
+    if (!launcherPresent()) { Serial.println("no launcher"); return; }
+    gotoLauncher();
+  }
+  if (!strcmp(line, "slot")) {
+    const esp_partition_t* me = esp_ota_get_running_partition();
+    const esp_partition_t* nx = esp_ota_get_next_update_partition(nullptr);
+    Preferences p;
+    p.begin("plch", true);
+    const uint8_t pres = p.getUChar("present", 0);
+    const uint8_t t = p.getUChar("try", 0);
+    const uint8_t b = p.getUChar("bad", 0);
+    p.end();
+    Serial.printf("slot run=%s next=%s pl=%u try=%u bad=%u\n",
+                  me ? me->label : "?", nx ? nx->label : "?",
+                  (unsigned)pres, (unsigned)t, (unsigned)b);
+    return;
+  }
   if (!strcmp(line, "ota")) { cmdOta(); return; }
   // ★ 必须前缀匹配：写成 !strcmp(line,"fwb") 时 line+3 永远是空串，
   //   `fwb arm` / `fwb off` 根本到不了 fwbCmd，全部落到末尾的 `?`。
@@ -2637,13 +2672,74 @@ static void loadCfg() {
   s_prefs.end();
 }
 
+// ── Passport Launcher 握手 ───────────────────────────────
+// Launcher 常驻 ota_0，本固件在 ota_1。Launcher 每次启动会写下 plch/present=1。
+//
+// 本固件启动时若看到这个标记，就**立刻**把 otadata 指回 ota_0：
+// 之后任何复位（含 panic、卡死、看门狗）都会先进 Launcher —— 只有它能数出
+// "这版启动失败了几次"，并在连续三次后停手不再自动启动。
+//
+// 没有这个标记（裸烧 captalk、设备上没装 Launcher）时什么都不做，保持老行为；
+// 那种情况继续用 bootguard 的旧回滚（它只认 capboot 里的 lslot）。
+static bool     s_plLinked    = false;
+static uint32_t s_plHealthyAt = 0;
+
+static bool launcherPresent() {
+  Preferences p;
+  p.begin("plch", true);
+  const uint8_t v = p.getUChar("present", 0);
+  p.end();
+  return v == 1;
+}
+
+static void launcherLink() {
+  s_plLinked = true;
+  s_plHealthyAt = millis() + 6000;      // 跑满 6 秒才算"这版能用"
+  const esp_partition_t* home = esp_partition_find_first(
+      ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, nullptr);
+  if (!home) return;
+  if (esp_ota_get_running_partition() == home) return;   // 自己就在 ota_0，不用切
+  if (esp_ota_set_boot_partition(home) == ESP_OK) Serial.println("otadata -> launcher");
+}
+
+/* loop 里每轮调。有 Launcher 时：6 秒后清掉 try/bad（告诉它"这版起来了"）；
+ * 没有 Launcher 时：走老的 bootguard（跑够 10 秒登记当前槽）。 */
+static void launcherTick(uint32_t nowMs) {
+  if (!s_plLinked) { bootguard::poll(nowMs); return; }
+  if ((int32_t)(nowMs - s_plHealthyAt) < 0) return;
+  s_plLinked = false;
+  Preferences p;
+  p.begin("plch", false);
+  p.putUChar("try", 0);
+  p.putUChar("bad", 0);
+  p.end();
+  Serial.println("launcher: healthy");
+}
+
+/* 把控制权交回 Launcher：切 otadata 到 ota_0 再重启。
+ * 没装 Launcher 时切过去会把设备送进一个空槽 —— 所以调用方必须先判 launcherPresent()。 */
+static void gotoLauncher() {
+  const esp_partition_t* h = esp_partition_find_first(
+      ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, nullptr);
+  if (!h) { Serial.println("gotoLauncher: no ota_0"); return; }
+  if (esp_ota_set_boot_partition(h) != ESP_OK) { Serial.println("gotoLauncher: fail"); return; }
+  Serial.println("gotoLauncher: reboot");
+  Serial.flush();
+  delay(120);
+  ESP.restart();
+}
+
 void setup() {
   Serial.begin(115200);
   delay(200);
   Serial.printf("\n%s %s (AI Passport / ESP32-C3)\n", cfg::FW_NAME, cfg::FW_VERSION);
   /* 必须在最前面：这一版要是起不来（panic/重启），只有它能数清是第几次，
    * 数够了就把 boot 切回上一个可用槽。放在 loadCfg/屏幕之后就已经太晚了。 */
-  bootguard::early();
+  {
+    const bool pl = launcherPresent();
+    if (pl) launcherLink();      // 装了 Launcher：把启动权交回它
+    else    bootguard::early();  // 裸环境：老的回滚逻辑
+  }
 #ifdef PANIC_TEST
   /* 黑盒测试专用：能过一个字的校验，但一启动就重启 ——
    * 专门用来验证 bootguard 到底会不会把 boot 切回去。
@@ -2722,7 +2818,7 @@ void loop() {
 
   serialTick();
   markSlow("serial");
-  bootguard::poll(now);        // 跑够 COMMIT_MS 才把当前槽记为可用
+  launcherTick(now);           // 有 Launcher 时 6 秒报到；没有则走 bootguard
   markSlow("bootguard");
   enow::poll();
   markSlow("enow");

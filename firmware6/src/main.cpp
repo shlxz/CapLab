@@ -462,8 +462,21 @@ static void doRescan() {
 
 static void onKey() {
     auto& kb = M5Cardputer.Keyboard;
-    if (!kb.isChange() || !kb.isPressed()) return;
+    if (!kb.isChange()) return;
     auto st = kb.keysState();
+
+    /* 调试口径：每次按键的原始解码结果都打到串口。
+     * 排查"按某个键没反应"时，第一件事就是看这行到底有没有出现、enter 是 0 还是 1
+     * —— 有这行说明键盘在刷新，没这行说明 update() 没跑或键盘没初始化。
+     * 只在按键时打，正常使用不刷屏。 */
+    if (kb.isPressed()) {
+        Serial.printf("key enter=%d del=%d sp=%d fn=%d word=",
+                      (int)st.enter, (int)st.del, (int)st.space, (int)st.fn);
+        for (char c : st.word) Serial.printf("%c", c);
+        Serial.println();
+    } else {
+        return;                        // 松开事件，不处理
+    }
 
     if (s_page == P_SEND) return;      // 传输中不响应任何键
 
@@ -574,6 +587,14 @@ void setup() {
 }
 
 void loop() {
+    /* ★ 必须每轮刷一次。Cardputer 的键盘是外挂 TCA8418（I2C），
+     * 只有 M5Cardputer.update() 会去 updateKeyList()/updateKeysState()；
+     * M5.begin() 里的 M5.update() 不管它。漏掉这一行的后果是
+     * Keyboard.isChange() 永远是 false —— 全键盘（含 ENTER、R、;/.）一律无响应，
+     * 而传感到界面上就是"按了没反应"，很容易被误判成按键坏了。
+     * 这条是 1.0.5 之前一直存在的真 bug：之前所有真机验证都走串口命令，没暴露。 */
+    M5Cardputer.update();
+
     static char line[64];
     static int ln = 0;
     while (Serial.available()) {
