@@ -18,7 +18,7 @@
 namespace cfg {
 
 constexpr const char* FW_NAME = "Passport Launcher";
-constexpr const char* FW_VERSION = "2.0.1";   // 新装一包清 bad + 空槽不报容量
+constexpr const char* FW_VERSION = "2.1.1";   // 未知大小显示 --（别拿分区容量冒充镜像大小）
 
 constexpr int W = 240;
 constexpr int H = 320;
@@ -56,7 +56,7 @@ constexpr uint8_t  DEF_CHANNEL = 1;       // ESP-NOW 信道
 // 自动启动倒计时（无操作时）
 constexpr uint32_t AUTO_LAUNCH_MS = 6000;
 // 连续几次没等到"用户固件报到"就停止自动启动
-constexpr uint8_t  MAX_BAD = 3;
+constexpr uint8_t  MAX_BAD = 6;
 // 接收窗口默认时长
 constexpr uint32_t ARM_WINDOW_MS = 600000;   // 10 分钟，够人慢慢操作
 

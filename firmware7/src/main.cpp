@@ -74,7 +74,10 @@ static uint32_t s_kbps = 0;
 constexpr int HOME_N = 6;
 
 static void fmtKB(char* b, size_t n, uint32_t bytes) {
-    if (bytes >= 1024u * 1024u) snprintf(b, n, "%.1f MB", (double)bytes / (1024.0 * 1024.0));
+    /* 0 = 未知。绝不能拿分区容量冒充镜像大小：
+     * USB 直写进来的镜像（社区固件）没有 NVS 记录，报 "1.5 MB" 是错的。 */
+    if (bytes == 0)                snprintf(b, n, "--");
+    else if (bytes >= 1024u * 1024u) snprintf(b, n, "%.1f MB", (double)bytes / (1024.0 * 1024.0));
     else                        snprintf(b, n, "%lu KB", (unsigned long)((bytes + 1023) / 1024));
 }
 
@@ -134,7 +137,9 @@ static void drawSplash(bool partial) {
 
         if (bad) {
             char s[48];
-            snprintf(s, sizeof s, "启动失败 %u/%u", (unsigned)bad, (unsigned)cfg::MAX_BAD);
+            /* 文案不是「启动失败」：不认 launcherLink 的社区固件每次复位都回这里，
+             * 这是设计行为（相当于试运行结束），不是故障。 */
+            snprintf(s, sizeof s, "上次启动未确认 %u/%u", (unsigned)bad, (unsigned)cfg::MAX_BAD);
             ui::cn(cfg::MARGIN, 186, bad >= cfg::MAX_BAD ? cfg::DANGER : cfg::WARN, s);
         }
 
@@ -676,6 +681,10 @@ static void onBtn(const btn::Ev& e) {
         s_noAuto = true;
         s_sel = 0;
         s_dirty = true;
+        /* 用户主动按键 = 他要操作，把「上次没确认」的账清掉。
+         * 社区固件每次复位都回启动器（不认 launcherLink），这个计数本来就没有
+         * 故障含义，不该让它累加到 MAX_BAD 把自动启动关掉。 */
+        if (slot::bad()) slot::reset();
         return;
     }
 
@@ -840,7 +849,7 @@ static void serialCmd(char* line) {
         s_dirty = true;
         return;
     }
-    if (!strcmp(line, "menu")) { s_splash = false; s_noAuto = true; go(P_MENU); return; }
+    if (!strcmp(line, "menu")) { s_splash = false; s_noAuto = true; if (slot::bad()) slot::reset(); go(P_MENU); return; }
     if (!strcmp(line, "uninstall")) {
         Serial.printf("uninstall %s\n", apps::uninstall() ? "ok" : "fail");
         s_dirty = true;

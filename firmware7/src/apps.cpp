@@ -28,8 +28,9 @@ void fillMeta(App& a, bool target) {
     if (!target) return;
     const slot::Info in = slot::info();
     snprintf(a.name, sizeof a.name, "%s", in.name);
-    /* 有效镜像才拿 NVS 里的"刷入字节数"，空槽就别把 1.5MB 的容量当镜像大小报出去 */
-    a.size = in.size ? in.size : (a.valid ? a.p->size : 0);
+    /* 只信 NVS 里记下的"刷入字节数"。USB 直写的镜像（社区固件）没有这条记录，
+     * 宁可显示 "--" 也不要把分区容量 1.5MB 冒充成镜像大小。 */
+    a.size = in.size;
 
     Preferences p;
     p.begin("plch", true);
