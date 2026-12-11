@@ -25,7 +25,7 @@ SD 卡上的摆放（`/apfw` 是 Cardputer 的 AP-Flasher 默认扫描目录）�
 
 | 名称 | 版本 | 大小 | 原因 | 来源 |
 |---|---|---|---|---|
-| **MetaPass** | 2.4.0 | 1.07 MB | **会重写分区表**：跑起来后把 app0/ota_1 换成官方 `factory@0x10000` + `pool_*`，重启后 bootloader 找不到 app，只剩背光（2026-12-11 实测）。2.2.3 的 Launcher 会拒绝它 | alexwwang/meta-pass |
+| **MetaPass** | 2.4.0 | 1.14 MB | **自己带分区表**：只能整片刷 `*-full.bin`（无线必砖，见下） | alexwwang/meta-pass |
 | CyberYAO | 1.3.0 | 1.90 MB | 1.90 MB 超 ota_1 的 1.5 MB | XadillaX/CyberYAO |
 | Qoder Passport | 0.1.0 | 2.48 MB | 2.48 MB 超 ota_1 的 1.5 MB | kunlun322/Qoder-Passport |
 | FoloToy Vibe Companion | 1.0.3 | 2.81 MB | 2.81 MB 超 ota_1 的 1.5 MB | lialun/folotoy-vibe-companion |
@@ -39,6 +39,42 @@ SD 卡上的摆放（`/apfw` 是 Cardputer 的 AP-Flasher 默认扫描目录）�
 而且 `esp_ota_begin` 只认单个 app 镜像，整包（含分区表）会被判据挡掉。
 超了就只能 USB 整片写 —— 那会**换掉整张分区表**，玩完要用回程票写回 `0x0`。
 
-还有一类体积合格但同样只能 USB 的：**自己会重写分区表**的固件（目前只有 MetaPass）。
-它不是大小问题，是它跑起来之后会按自己的布局把 `app0`/`ota_1` 重新切一遍，
-导致下次启动 bootloader 找不到任何 app。Launcher 2.2.3 起在切槽前会扫这类特征并拒绝。
+还有一类体积合格但同样只能 USB 的：**自己带分区表**的固件（目前只有 MetaPass）。
+
+### MetaPass 怎么才能用
+
+它不是"不能用"，是**必须整片刷**。它的发布包 `MetaPass-2.4.0.bin`（1,192,332 B）
+本身就是 merged 包，自带 bootloader + 分区表 + app：
+
+```
+0x000000  bootloader
+0x008000  分区表（M5Stack 官方布局）
+0x010000  app（1,126,796 B，正好等于我们切出的 -app.bin）
+```
+
+它自带的分区表就是事故现场读到的那一份（逐项吻合）：
+
+```
+nvs      0x009000   24KB     factory  0x010000  1472KB
+phy_init 0x00F000    4KB     pool_0   0x180000  1880KB
+cardid   0x356000   16KB     store    0x35A000    24KB
+pool_1   0x360000   4728KB   otadata  0x7FE000     8KB
+```
+
+所以正确的装法是连分区表一起写进去，它就在 `factory@0x10000` 里跑，不会再变砖：
+
+```
+esptool.py --port COMx --chip esp32c3 -b 921600 write_flash 0x0 metapass-2.4.0-full.bin
+```
+
+**两个代价**：
+
+1. **Launcher 没了**（分区表都换了，它那套 `app0`/`ota_1` 不存在了）。回来必须
+   USB 写回程票 `write_flash 0x0 release/pl-2.2.3/passlauncher-2.2.3-full.bin`。
+2. **无线刷机通道也一起没了** —— 那个通道是 Launcher 提供的，MetaPass 里没有接收端。
+   装上以后想换固件，只能插 USB。
+
+反过来，走无线装它（写 `ota_1`）就是 2026-12-11 那次变砖：镜像合法、SHA 也对，
+它一跑起来把分区表换成上面这套，而 `factory@0x10000` 是空的 → bootloader 无限复位、
+只剩背光。Launcher 2.2.3 起在切槽前会扫 `meta_carve` / `pool_0`+`pool_1` /
+`cardid`+`storeSha256` 并拒绝，所以现在选它会得到「拒绝安装」，不会砖。

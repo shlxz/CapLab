@@ -270,3 +270,29 @@ Launcher 在**切槽之前**扫镜像里的分区迁移特征（`meta_carve` / `
 那次 Cardputer 报的是 `final=-1 fail=receiver rejected`，但**传输其实成功了**——
 前一行 `retx=1 final=1` 是块级统计。A_DONE 回执落在 Launcher「2 秒后自动重启」
 的窗口里丢了。所以"报失败"和"真的刷进去了"能同时发生，别拿 `final=-1` 断定没写。
+
+### 10.5 结论：MetaPass 能用，只是不能走无线
+
+`MetaPass-2.4.0.bin`（发布包原件，1,192,332 B）是 merged 包：
+
+| 偏移 | 内容 |
+|---|---|
+| `0x000000` | bootloader |
+| `0x008000` | 分区表（官方布局） |
+| `0x010000` | app（1,126,796 B = 我们切出的 `-app.bin`，逐字节一致） |
+
+它自带的分区表与事故现场读到的那份逐项吻合（`factory@0x10000` 1472KB /
+`pool_0@0x180000` / `cardid@0x356000` / `store@0x35A000` / `pool_1@0x360000` /
+`otadata@0x7FE000`）。所以：
+
+```bash
+esptool.py --port COMx --chip esp32c3 -b 921600 write_flash 0x0 metapass-2.4.0-full.bin
+```
+
+连分区表一起写，它就在自己的 `factory` 里正常跑。**代价是 Launcher 和无线刷机通道
+一起消失**（通道是 Launcher 提供的），想换固件只能再插 USB 写回程票 `0x0`。
+
+反过来说，无线写 `ota_1` 永远不行：`ota_1` 是我们这套布局里的槽，MetaPass 一启动
+就把布局换掉，而官方布局的 `factory@0x10000` 是空的。这不是"大小超限"能靠放宽
+判据解决的，是**固件自带分区表**这个本质问题 —— 所以 2.2.3 直接拒绝，而不是放行后
+赌它能跑。
