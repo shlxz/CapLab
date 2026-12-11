@@ -5,7 +5,7 @@
 
 namespace cfg {
 
-constexpr const char* FW_VERSION = "1.0.6";   // 补 M5Cardputer.update()：键盘之前完全没刷新（全键无响应）
+constexpr const char* FW_VERSION = "1.1.0";   // 结果页改为「等设备校验回执」；切行不再整包 sha
 
 // 屏幕（Cardputer ADV 是 240×135 横屏）
 constexpr int W = 240;
@@ -32,6 +32,21 @@ constexpr uint16_t TARGET_CHIP = 5;
 
 // 默认信道（必须与 Passport 一致；Passport 默认 ch1 + 组 427）
 constexpr uint8_t DEF_CHANNEL = 1;
+
+/* 等接收端「校验回执」的上限。
+ *
+ * A_DONE 是接收端**收到最后一个字节**就回的，此时它才刚开始 esp_ota_end
+ * （整包结构校验）+ 读回 1.2MB 算 SHA-256，真机实测 0.3~0.9 秒。
+ * 所以在拿到回执之前，界面只能说"字节到了"，不能说"装好了" —— 那正是旧版
+ * 结果页那句免责声明的由来。1.1 起接收端校验完会补发一帧 BYE 报结论，
+ * 这个窗口就是等它的。超过就按"没收到回执"处理（不谎报成功）。 */
+constexpr uint32_t VERIFY_WAIT_MS = 4000;
+
+// 应用层扩展的 BYE 帧（与 Launcher 的 fwbsrv 约定，见 docs/AP-Flasher-协议.md）
+constexpr uint8_t BYE_MAGIC = 0xF9;   // fwb::MAGIC_CTRL
+constexpr uint8_t BYE_TYPE  = 0x04;   // fwb::T_BYE
+constexpr uint8_t BYE_OK    = 0;      // 校验通过、已切槽
+constexpr uint8_t BYE_BAD   = 1;      // 校验失败、未切槽（旧固件仍在）
 
 // SD 引脚（Cardputer ADV，与 ime.cpp 同一组）
 constexpr int PIN_SCK  = 40;

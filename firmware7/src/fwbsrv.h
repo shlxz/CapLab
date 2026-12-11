@@ -34,6 +34,18 @@ uint32_t armLeftSec();      // 剩余秒数（未 arm 返回 0），给界面显
 uint32_t rxDone();          // 已确认写入的字节数
 uint32_t rxTotal();         // 本次镜像总字节（未开始为 0）
 
+/* 发送端在 HELLO 里声明的文件名。接收页把它显示出来 ——
+ * "正在写入 ota_1" 和 "正在写入 FoloToy-AI-Passport-tv.bin" 是两种完全不同的
+ * 可信度：后者一眼就能看出是不是点错了文件。 */
+const char* rxName();
+
+// 终态（给结果提示用）：0 = 无结论 / 1 = 校验通过已切槽 / 2 = 校验失败未切槽 / 3 = 中断
+/* ⚠ 前缀必须带 S：`R_OK` 是 newlib <sys/stat.h> 里的权限宏，直接用会被
+ * 预处理器替成 4，报的错是"expected unqualified-id before numeric constant"，
+ * 位置指在枚举上，完全看不出真正原因（编译踩过）。 */
+enum : uint8_t { RS_NONE = 0, RS_VERIFIED = 1, RS_BADSHA = 2, RS_ABORTED = 3 };
+uint8_t lastResult();
+
 // 正在接收/写入：主循环应跳过 UI 与音频
 bool busy();
 

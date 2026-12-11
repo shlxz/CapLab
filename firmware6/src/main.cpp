@@ -71,6 +71,11 @@ static uint32_t     s_t0 = 0, s_lastUi = 0, s_txBytes = 0;
 static uint8_t      s_blob = 0;
 static uint8_t      s_srcFail = 0;      // 连续读源失败次数（≥3 判失败，见 stepSend）
 
+/* 接收端的"校验回执"。A_DONE 只代表字节收齐，esp_ota_end + 读回算 SHA 还在后面，
+ * 所以 S_DONE 之后要再挂一会儿等这一帧（见 cfg::VERIFY_WAIT_MS）。 */
+static int8_t       s_final = -1;       // -1 未收到 / 0 校验失败 / 1 通过
+static uint32_t     s_doneAt = 0;
+
 static Preferences s_prefs;
 
 // ── 屏幕 ───────────────────────────────────────────────
@@ -95,27 +100,48 @@ static void drawList() {
         return;
     }
 
-    const int rows = 5;
+    /* 6 行 × 15px：17..106，下面留一行体检结果（108）和底栏（122）。
+     * 1.0.6 只有 5 行，SD 上攒到十几个固件时要翻很久。 */
+    const int rows = 6;
     if (s_sel < s_top) s_top = s_sel;
     if (s_sel >= s_top + rows) s_top = s_sel - rows + 1;
 
     for (int i = 0; i < rows && s_top + i < s_n; i++) {
         const int k = s_top + i;
-        const int y = 20 + i * 15;
+        const int y = 17 + i * 15;
         const bool on = (k == s_sel);
         if (on) ui::bar(0, y - 2, cfg::W, 14, cfg::PANEL);
-        char nm[26];
-        snprintf(nm, sizeof nm, "%s", s_e[k].name);
-        ui::text(4, y, on ? cfg::ACC : cfg::FG, nm, 1);
         char sz[12];
         snprintf(sz, sizeof sz, "%luK", (unsigned long)(s_e[k].size / 1024));
-        ui::text(cfg::W - 4 - ui::textWidth(sz, 1), y, on ? cfg::ACC : cfg::DIMFG, sz, 1);
+        const int szW = ui::textWidth(sz, 1);
+        /* 名字按可用宽度截断：社区固件名很长（folo-ai-passport-niulai-v0.2.0-app.bin），
+         * 固定 25 字符要么吃掉尾部关键区分位、要么压到大小上。 */
+        char nm[40];
+        snprintf(nm, sizeof nm, "%s", s_e[k].name);
+        const int room = (cfg::W - 8 - szW - 4) / 6;
+        if ((int)strlen(nm) > room) {
+            if (room > 3) nm[room - 3] = 0, strcat(nm, "...");
+            else nm[room > 0 ? room : 0] = 0;
+        }
+        ui::text(4, y, on ? cfg::ACC : cfg::FG, nm, 1);
+        ui::text(cfg::W - 4 - szW, y, on ? cfg::ACC : cfg::DIMFG, sz, 1);
+    }
+    // 滚动条：一眼看出"底下还有"，否则 6 行以外的文件像是不存在
+    if (s_n > rows) {
+        const int track = rows * 15;
+        const int th = track * rows / s_n;
+        const int ty = 17 + track * s_top / s_n;
+        ui::bar(cfg::W - 2, 17, 2, track, 0x2104);
+        ui::bar(cfg::W - 2, ty, 2, th < 4 ? 4 : th, cfg::ACC);
     }
 
     // 选中项的体检结果（不点进去也知道能不能发）
-    const int yb = 20 + rows * 15 + 2;
+    const int yb = 17 + rows * 15 + 1;
     if (s_metaOk && strcmp(s_path, "") != 0) {
-        ui::text(4, yb, cfg::OK, "OK: C3 app, <=1.5MB", 1);
+        char s[40];
+        snprintf(s, sizeof s, "OK: C3 app %luK  (%d/%d)", (unsigned long)(s_size / 1024),
+                 s_sel + 1, s_n);
+        ui::text(4, yb, cfg::OK, s, 1);
     } else if (s_why[0]) {
         ui::text(4, yb, cfg::ERR, s_why, 1);
     }
@@ -143,40 +169,71 @@ static void drawSend() {
     ui::textf(6, 84, cfg::DIMFG, 1, "retx %lu   blk %lu",
               (unsigned long)s_tx.frameRetx, (unsigned long)s_tx.blocksDone);
 
-    if (s_tx.state() == fwb::S_HELLO)
-        ui::text(6, 104, cfg::WARN, "waiting for Passport (FWB arm)...", 1);
-    else
-        ui::text(6, 104, cfg::DIMFG, "keep both devices close", 1);
+    if (s_tx.state() == fwb::S_HELLO) {
+        ui::text(4, 100, cfg::WARN, "waiting for Passport: RECV page open,", 1);
+        ui::text(4, 111, cfg::WARN, "same channel, then it auto-answers", 1);
+    } else if (s_tx.state() == fwb::S_DONE) {
+        ui::text(4, 100, cfg::OK, "all bytes in. device is verifying...", 1);
+        ui::text(4, 111, cfg::DIMFG, "waiting for its verdict (max 4s)", 1);
+    } else {
+        ui::text(4, 100, cfg::DIMFG, "keep both devices close", 1);
+    }
     ui::footer("do not touch  ·  no progress = 0");
 }
 
 static void drawResult() {
     ui::clear();
-    const bool ok = (s_tx.state() == fwb::S_DONE);
-    ui::header(ok ? "AP-Flasher  SENT" : "AP-Flasher  FAILED");
-    ui::text(6, 30, ok ? cfg::OK : cfg::ERR, ok ? "transfer complete" : "transfer failed", 2);
-    if (ok) {
-        /* 说实话：A_DONE 是在接收端"整包校验 + 切槽"**之前**就回给发送端的，
-         * 所以这里只能保证"字节全到了"，不能保证"已经换好了"。 */
-        ui::text(6, 60, cfg::FG, "Passport got all bytes. Verifying.", 1);
-        ui::text(6, 74, cfg::FG, "It reboots only if the check passes.", 1);
-        ui::textf(6, 92, cfg::DIMFG, 1, "%lu KB in %lus",
-                  (unsigned long)(s_size / 1024),
-                  (unsigned long)((millis() - s_t0) / 1000));
+    const bool allBytes = (s_tx.state() == fwb::S_DONE);
+    const bool verified = allBytes && s_final == 1;
+    const bool badSha    = allBytes && s_final == 0;
+    const bool noReply   = allBytes && s_final < 0;
+
+    const char* hdr = verified ? "AP-Flasher  INSTALLED"
+                    : badSha   ? "AP-Flasher  CHECK FAILED"
+                    : noReply  ? "AP-Flasher  SENT (unconfirmed)"
+                               : "AP-Flasher  FAILED";
+    ui::header(hdr);
+
+    const char* big = verified ? "installed & verified"
+                    : badSha   ? "device rejected the image"
+                    : noReply  ? "all bytes delivered"
+                               : "transfer failed";
+    const uint16_t col = verified ? cfg::OK : (badSha || !allBytes) ? cfg::ERR : cfg::WARN;
+    ui::text(4, 22, col, big, 2);
+
+    if (verified) {
+        /* 唯一一条能说"装好了"的路径：接收端把 ota_1 读回来算了 SHA-256，
+         * 与 HELLO 里那个对上，才切槽并回这一帧。 */
+        ui::text(4, 46, cfg::FG, "Passport rebooted into the new firmware.", 1);
+        ui::text(4, 58, cfg::DIMFG, "SHA-256 read back and matched.", 1);
+        char s[48];
+        snprintf(s, sizeof s, "%luK in %lus   retx %lu",
+                 (unsigned long)(s_size / 1024),
+                 (unsigned long)((s_doneAt ? s_doneAt : millis()) - s_t0) / 1000,
+                 (unsigned long)s_tx.frameRetx);
+        ui::text(4, 74, cfg::DIMFG, s, 1);
+    } else if (badSha) {
+        ui::text(4, 46, cfg::FG, "Flash write verified BAD on the device.", 1);
+        ui::text(4, 58, cfg::FG, "It did NOT switch slots: old FW still runs.", 1);
+        ui::text(4, 74, cfg::DIMFG, "Re-send. If it repeats, check the SD card.", 1);
+    } else if (noReply) {
+        ui::text(4, 46, cfg::FG, "Device did not report back in time.", 1);
+        ui::text(4, 58, cfg::DIMFG, "It may still have installed fine - check", 1);
+        ui::text(4, 70, cfg::DIMFG, "the Passport screen before re-sending.", 1);
     } else {
-        ui::text(6, 60, cfg::WARN, s_tx.failReason(), 1);
+        ui::text(4, 46, cfg::WARN, s_tx.failReason(), 1);
         /* hello timeout 是本机实测里唯一真出现过的失败：接收端**发得出去但发不到**
          * （发射侧间歇性故障），重启就好。现场最可能做错的动作是反复按发送、
          * 或者去怀疑镜像和分区 —— 所以直接把正确动作写在屏上。 */
         const bool helloTo = (strcmp(s_tx.failReason(), "hello timeout") == 0);
-        const bool allBytes = (s_tx.nextOff() >= s_size);
-        ui::text(6, 78, cfg::DIMFG,
+        ui::text(4, 62, cfg::DIMFG,
                  helloTo ? "reboot Passport, then arm again"
-                 : allBytes ? "all bytes sent: it may have switched"   // 末 ACK 丢了，接收端可能已经成功
+                 : allBytes ? "all bytes sent: it may have switched"
                             : "old firmware on Passport is intact", 1);
-        ui::text(6, 92, cfg::DIMFG, "(A/B slots: nothing was erased)", 1);
+        ui::text(4, 74, cfg::DIMFG, "(A/B slots: nothing was erased)", 1);
     }
-    ui::footer("R = reboot to Launcher");
+
+    ui::footer("SPACE = resend   R = reboot to Launcher");
 }
 
 // ── SD ─────────────────────────────────────────────────
@@ -240,11 +297,19 @@ static void scanFiles() {
 }
 
 // ── 镜像检查（发送前防呆，唯一能挡住"把 S3 的包发给 C3"的一层）──
-static bool checkImage() {
+/* ★ 快检与整包哈希必须分开。
+ *
+ * 1.0.6 把"算整包 SHA-256"塞在 checkImage() 里，而 checkImage() 在**每次移动光标**
+ * 时都会调用（onKey → checkImage → drawList）。1.2MB 在 S3 上要 0.5 秒左右，
+ * 于是"按一下方向键顿一下"，SD 卡慢的时候更明显 —— 用户只会觉得界面卡死。
+ * 1.1 起：切行走 quickCheck（只读 32 字节头 + 2 字节分区表 magic，几毫秒）；
+ * 整包 sha 只在真正按发送时算一次（hashImage），屏幕上有明确的"hashing…"提示。 */
+static bool quickCheck() {
     s_metaOk = false;
     s_fromFlash = false;
     s_why[0] = 0;
     s_path[0] = 0;
+    memset(s_sha, 0, sizeof s_sha);
     if (s_n == 0) { snprintf(s_why, sizeof s_why, "no file"); return false; }
 
     snprintf(s_path, sizeof s_path, "%s/%s", cfg::DIR, s_e[s_sel].name);
@@ -285,8 +350,15 @@ static bool checkImage() {
             return false;
         }
     }
+    f.close();
+    s_metaOk = true;
+    return true;
+}
 
-    // 整包 sha256（流式，不整包进内存）
+// 整包 SHA-256（流式，不整包进内存）。只在按发送时调一次。
+static bool hashImage() {
+    File f = SD.open(s_path, FILE_READ);
+    if (!f) { snprintf(s_why, sizeof s_why, "reopen failed"); return false; }
     if (!f.seek(0)) { snprintf(s_why, sizeof s_why, "seek failed"); f.close(); return false; }
     sha::Sha256 c;
     c.init();
@@ -304,11 +376,12 @@ static bool checkImage() {
 
     char hex[17];
     for (int i = 0; i < 8; i++) snprintf(hex + i * 2, 3, "%02x", s_sha[i]);
-    Serial.printf("meta ok name=%s size=%lu chip=%u sha=%s...\n",
-                  s_e[s_sel].name, (unsigned long)s_size, (unsigned)cid, hex);
-    s_metaOk = true;
+    Serial.printf("meta ok name=%s size=%lu sha=%s...\n", s_e[s_sel].name, (unsigned long)s_size, hex);
     return true;
 }
+
+// 老名字留着：串口 `sel` / `go` 都还从这里进
+static bool checkImage() { return quickCheck(); }
 
 // 检查 flash 里的镜像（与 checkImage 同一套判据，只是源换成裸地址）
 static bool checkFlash(uint32_t addr, uint32_t size) {
@@ -362,14 +435,26 @@ static void airSend(const uint8_t* p, uint16_t n, void* ctx) {
 }
 
 static void airRecv(const uint8_t* d, size_t n) {
+    /* 应用层扩展：接收端校验完（esp_ota_end + 读回 SHA-256）后补发一帧 BYE 报结论。
+     * 手搓 4 字节而不改 fwb.h —— fwb 两端必须逐字节一致，而 firmware5
+     * （CapTalk Passport 0.4.9）已经发布，不该为了这件事再出一个包。
+     * 布局就是 fwb::buildBye 的：F9 04 blob reason。 */
+    if (n == 4 && d[0] == cfg::BYE_MAGIC && d[1] == cfg::BYE_TYPE && d[2] == s_blob) {
+        s_final = (d[3] == cfg::BYE_OK) ? 1 : 0;
+        Serial.printf("bye blob=%02X reason=%u\n", (unsigned)d[2], (unsigned)d[3]);
+        return;
+    }
     s_tx.onFrame(d, (uint16_t)n, millis());
 }
 
 static bool startSend() {
-    if (!s_metaOk && !checkImage()) return false;
     if (!s_fromFlash) {
+        if (!quickCheck()) return false;
+        if (!hashImage()) return false;
         s_f = SD.open(s_path, FILE_READ);
         if (!s_f) { snprintf(s_why, sizeof s_why, "reopen failed"); return false; }
+    } else if (!s_metaOk) {
+        return false;                    // checkFlash 已经把 sha 算好了
     }
 
     if (!enow::up()) {
@@ -388,6 +473,8 @@ static bool startSend() {
                s_e[s_sel].name, millis());
     s_t0 = millis();
     s_lastUi = 0;
+    s_final = -1;
+    s_doneAt = 0;
     s_page = P_SEND;
     drawSend();
     Serial.printf("go name=%s size=%lu blob=%02X ch=%u\n",
@@ -433,14 +520,26 @@ static void stepSend() {
         }
     }
 
+    if (s_tx.state() == fwb::S_DONE) {
+        /* 最后一个 ACK 只说明"字节收齐了"。接收端此刻才开始 esp_ota_end 与读回
+         * 1.2MB 算 SHA-256（实测 0.3~0.9 秒），所以先挂着等它的 BYE，别急着
+         * 宣布成功 —— 1.0.6 的结果页写的是"它可能在切换"，那是没别的办法。 */
+        if (!s_doneAt) { s_doneAt = now; if (s_f) s_f.close(); }
+        if (s_final < 0 && (now - s_doneAt) < cfg::VERIFY_WAIT_MS) {
+            enow::poll();
+            if (now - s_lastUi >= 200) { s_lastUi = now; drawSend(); }
+            return;
+        }
+    }
+
     if (s_tx.state() == fwb::S_DONE || s_tx.state() == fwb::S_FAIL) {
         if (s_f) s_f.close();
         s_fromFlash = false;
         s_page = P_RESULT;
         drawResult();
-        Serial.printf("end st=%d done=%lu retx=%lu fail=%s\n",
+        Serial.printf("end st=%d done=%lu retx=%lu final=%d fail=%s\n",
                       (int)s_tx.state(), (unsigned long)s_tx.blocksDone,
-                      (unsigned long)s_tx.frameRetx,
+                      (unsigned long)s_tx.frameRetx, (int)s_final,
                       s_tx.state() == fwb::S_DONE ? "-" : s_tx.failReason());
         return;
     }
@@ -482,19 +581,28 @@ static void onKey() {
 
     if (st.enter) {
         if (s_page == P_LIST && s_n > 0) {
-            if (checkImage()) startSend();
+            if (quickCheck()) startSend();
             else { drawList(); }
+        } else if (s_page == P_RESULT) {
+            /* 原地重发：失败页最该做的事是"再试一次"，而不是重启一轮
+             * （重启要经 Launcher 启动屏、再进 flasher，中间还可能误触自动启动）。 */
+            startSend();
         }
         return;
     }
+    /* 空格 = 重发（结果页）。Cardputer 的 SPACE 不走 keysState().word，
+     * 它是独立字段，所以只能单独判。 */
+    if (st.space && s_page == P_RESULT) { startSend(); return; }
     for (char c : st.word) {
         if (c == ';' || c == 'k') {
-            if (s_page == P_LIST && s_sel > 0) { s_sel--; checkImage(); drawList(); }
+            if (s_page == P_LIST && s_sel > 0) { s_sel--; quickCheck(); drawList(); }
         } else if (c == '.' || c == 'j') {
-            if (s_page == P_LIST && s_sel + 1 < s_n) { s_sel++; checkImage(); drawList(); }
+            if (s_page == P_LIST && s_sel + 1 < s_n) { s_sel++; quickCheck(); drawList(); }
         } else if (c == 'r' || c == 'R') {
             if (s_page == P_RESULT) { ESP.restart(); }
             else doRescan();
+        } else if (c == 'b' || c == 'B') {
+            if (s_page == P_RESULT) { s_page = P_LIST; quickCheck(); drawList(); }
         }
     }
 }
@@ -541,11 +649,11 @@ static void serialCmd(char* line) {
     }
     if (!strcmp(line, "stat")) {
         Serial.printf("apf ch=%u sd=%d n=%d sel=%d page=%d txst=%d off=%lu size=%lu "
-                      "blk=%lu retx=%lu freed=%u\n",
+                      "blk=%lu retx=%lu final=%d freed=%u\n",
                       (unsigned)s_chan, s_sdOk ? 1 : 0, s_n, s_sel, (int)s_page,
                       (int)s_tx.state(), (unsigned long)s_tx.nextOff(),
                       (unsigned long)s_size, (unsigned long)s_tx.blocksDone,
-                      (unsigned long)s_tx.frameRetx,
+                      (unsigned long)s_tx.frameRetx, (int)s_final,
                       (unsigned)(ESP.getFreeHeap() / 1024));
         return;
     }

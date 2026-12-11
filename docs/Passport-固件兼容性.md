@@ -193,3 +193,21 @@ Launcher 被顶掉，得再补写 `pl-app → 0x20000` + `0.4.9-app → 0x1A0000
   走 `https://ghfast.top/https://github.com/...` 能跑满 200KB/s，3MB 十几秒下完。
 - 官网 `ai-passport.folotoy.cn` 是 SPA（Next.js + vite-rsc），页面 HTML 里没有固件直链；
   `/api/plays/<id>` 等猜测端点全是 404。要拿第三方玩法只能走页面上的浏览器刷机。
+
+## 9. 固件库（SD 卡 `/apfw` + `/apfw-usb`）2026-12-11
+
+扫了 17 个社区/官方包，按**与 apflash / fwbsrv 相同的四道判据**分成两堆
+（清单 `release/community/INDEX.md`，流程 `docs/Passport-SD卡.md`）：
+
+| 类别 | 数量 | 说明 |
+|---|---|---|
+| 可无线 | 9 | app 段 ≤1.5 MB 且是合法 app 镜像：pipboy-clock 0.6.1 / codex-passport 1.0.0 / codex-buddy 1.0.1 / metapass 2.4.0 / macos-voice-remote 0.1.1 / vibe-typeless 0.4.2 / niulai 0.2.0 / pocket-calendar 0.1.0 / passport-tv 1.3.0 |
+| 只能 USB | 8 | cyberyao 1.3.0 / qoder-passport 0.1.0 / vibe-companion 1.0.3 / passport-os 0.1.0 / tokens-kanban v33 / all-in-one 0.5.52 / muse-passport 1.0.5 / codex-companion 0.2.6 |
+
+⚠ 判据不是"大小"一条：`codex-companion-0.2.6-full.bin` 只有 1.66 MB 也进不了无线 ——
+它是整包（`0x8000` 是分区表），无线通道只认 app 镜像。
+
+实测：`pipboy-clock-0.6.1-app.bin`（954704 B）从 Cardputer 无线装进 `ota_1`，
+重启跑起 FoloToy-AI-Passport 0.6.1，ES8311 出声正常；再无线装回 CapTalk 0.4.9
+（`done=288`）→ `launcher: healthy`。**整条链路（SD → Cardputer → ESP-NOW →
+Launcher → 切槽 → 启动）闭环。**

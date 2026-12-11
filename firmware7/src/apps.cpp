@@ -134,7 +134,9 @@ App installed() {
     uint32_t used = 0;
     a.valid = imageOk(p, &used);
     fillMeta(a, true);
-    if (!a.size) a.size = p->size;
+    /* ⚠ 不要在这里回落到 p->size。那会把 1.5MB 的**槽容量**当成镜像大小显示 ——
+     * USB 整片刷进来的社区固件（Passport OS / Vibe / Muse…）没有 NVS 记录，
+     * 屏幕上就报 1.5 MB，而真镜像是 2.9MB/1.18MB。宁可显示 "--"（未知）。 */
     return a;
 }
 

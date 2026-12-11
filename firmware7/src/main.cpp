@@ -50,7 +50,7 @@ enum Page : uint8_t {
     P_ABOUT = 6,  // 关于
 };
 
-enum Confirm : uint8_t { C_NONE = 0, C_UNINSTALL, C_FACTORY, C_REBOOT };
+enum Confirm : uint8_t { C_NONE = 0, C_UNINSTALL, C_FACTORY, C_REBOOT, C_STOPRECV };
 
 static Page     s_page = P_MENU;
 static Confirm  s_confirm = C_NONE;
@@ -441,14 +441,54 @@ static void drawAbout() {
 static void drawRecv() {
     const uint32_t done = fwbsrv::rxDone();
     const uint32_t total = fwbsrv::rxTotal();
+    const uint8_t  res = fwbsrv::lastResult();
     const int pct = total ? (int)((uint64_t)done * 100 / total) : 0;
+    const char* nm = fwbsrv::rxName();
     char b[16];
 
     ui::frameBegin();
     ui::clear();
-    char title[32];
-    snprintf(title, sizeof title, "无线接收");
-    ui::hdr(title, batStr(b, sizeof b));
+    ui::hdr("无线接收", batStr(b, sizeof b));
+
+    if (res != fwbsrv::RS_NONE) {
+        /* 终态页。这一屏是"到底成没成"的唯一答案，所以先说结论再补细节 ——
+         * 校验失败时说"未切槽，旧固件照常启动"，用户才知道不用管它。 */
+        const char* title = (res == fwbsrv::RS_VERIFIED)      ? "校验通过"
+                          : (res == fwbsrv::RS_BADSHA)  ? "校验失败"
+                                                       : "已中断";
+        const uint16_t tc = (res == fwbsrv::RS_VERIFIED) ? cfg::OK
+                          : (res == fwbsrv::RS_BADSHA) ? cfg::DANGER : cfg::WARN;
+        ui::panel(cfg::MARGIN, 34, cfg::W - cfg::MARGIN * 2, 92, cfg::SURFACE, cfg::LINE, 6);
+        ui::cn(cfg::MARGIN + 10, 42, tc, title);
+        if (res == fwbsrv::RS_VERIFIED) {
+            ui::cn(cfg::MARGIN + 10, 64, cfg::TEXT, "已写入 ota_1 并切换启动槽");
+            ui::cn(cfg::MARGIN + 10, 86, cfg::MUTED, "2 秒后自动重启进新固件");
+            ui::cn(cfg::MARGIN + 10, 106, cfg::DIM, "SHA-256 读回校验一致");
+        } else if (res == fwbsrv::RS_BADSHA) {
+            ui::cn(cfg::MARGIN + 10, 64, cfg::TEXT, "未切槽：旧固件照常启动");
+            ui::cn(cfg::MARGIN + 10, 86, cfg::MUTED, "多半是这一包写坏了，重发一次");
+            ui::cn(cfg::MARGIN + 10, 106, cfg::DIM, "按 ● 重新进入接收");
+        } else {
+            ui::cn(cfg::MARGIN + 10, 64, cfg::TEXT, "对端断开了，本次写入作废");
+            ui::cn(cfg::MARGIN + 10, 86, cfg::MUTED, "旧固件完好，可以再来一次");
+            ui::cn(cfg::MARGIN + 10, 106, cfg::DIM, "按 ● 重新进入接收");
+        }
+
+        if (nm[0]) {
+            ui::cn(cfg::MARGIN, 140, cfg::DIM, "这一包");
+            ui::cnFit(cfg::MARGIN, 158, cfg::W - cfg::MARGIN * 2, cfg::TEXT, nm);
+        }
+        char s[48], kb1[16], kb2[16];
+        fmtKB(kb1, sizeof kb1, done);
+        fmtKB(kb2, sizeof kb2, total);
+        snprintf(s, sizeof s, "%s / %s", kb1, kb2);
+        ui::cn(cfg::MARGIN, 180, cfg::MUTED, s);
+        ui::ftr(res == fwbsrv::RS_VERIFIED ? "即将自动重启" : "● 重新接收", nullptr);
+        ui::frameEnd();
+        s_drawAt = millis();
+        s_dirty = false;
+        return;
+    }
 
     if (total == 0) {
         // 等发送端
@@ -464,7 +504,11 @@ static void drawRecv() {
         ui::cn(cfg::MARGIN, 166, cfg::DIM, "一次只武装一台 Passport。");
         ui::cn(cfg::MARGIN, 184, cfg::DIM, "接收期间不要断电。");
     } else {
-        ui::cnFit(cfg::MARGIN, 34, cfg::W - cfg::MARGIN * 2, cfg::TEXT, "正在写入 ota_1");
+        /* 传输中。★ 这一屏刷不了：esp_ota_write 期间 cache 被禁，另一核读 flash
+         * 里的字体表会直接 panic —— 所以 loop 里用 busy() 整段跳过重绘。
+         * 这里画的内容是"进入这一屏时"的快照，真正可信的进度看结果页。 */
+        ui::cnFit(cfg::MARGIN, 34, cfg::W - cfg::MARGIN * 2, cfg::TEXT,
+                  nm[0] ? nm : "正在写入 ota_1");
         ui::bar(cfg::MARGIN, 56, cfg::W - cfg::MARGIN * 2, 14, pct, ui::accent());
         char s[48], kb1[16], kb2[16];
         fmtKB(kb1, sizeof kb1, done);
@@ -473,20 +517,8 @@ static void drawRecv() {
         ui::cn(cfg::MARGIN, 78, cfg::TEXT, s);
         snprintf(s, sizeof s, "%d%%", pct);
         ui::cn(cfg::W - cfg::MARGIN - ui::cnWidth(s), 78, ui::accent(), s);
-
-        if (s_kbps) {
-            snprintf(s, sizeof s, "%lu KB/s", (unsigned long)s_kbps);
-            ui::cn(cfg::MARGIN, 102, cfg::MUTED, s);
-            const uint32_t left = total > done ? total - done : 0;
-            const uint32_t eta = s_kbps ? left / (s_kbps * 1024u) + 1u : 0;
-            snprintf(s, sizeof s, "剩余约 %lu s", (unsigned long)eta);
-            ui::cn(cfg::MARGIN, 120, cfg::MUTED, s);
-        }
-        if (done >= total && total) {
-            ui::cn(cfg::MARGIN, 148, cfg::OK, "写入完成，正在校验 SHA-256…");
-        } else {
-            ui::cn(cfg::MARGIN, 148, cfg::WARN, "请勿断电");
-        }
+        ui::cn(cfg::MARGIN, 148, cfg::WARN, "写入中，请勿断电");
+        ui::cn(cfg::MARGIN, 168, cfg::DIM, "结束后会自动校验 SHA-256");
     }
     ui::ftr("● 取消接收", "取消后已写入的部分作废");
     ui::frameEnd();
@@ -507,6 +539,12 @@ static void drawConfirm() {
             break;
         case C_REBOOT:
             ui::modal("重新启动", "保存设置后重启设备", "会重新经过启动屏",
+                      "● 确认   ▲ 取消");
+            break;
+        case C_STOPRECV:
+            /* 传输中误按 ● 直接退出会把已经写进去的半包留在 ota_1 —— 槽是脏的、
+             * 但镜像头还在，下次启动可能被判"有效"。必须问一句。 */
+            ui::modal("停止接收", "已经写入的部分将作废", "旧的固件仍然完好",
                       "● 确认   ▲ 取消");
             break;
         default: break;
@@ -651,6 +689,10 @@ static void onConfirmKey(const btn::Ev& e) {
                 Serial.flush();
                 delay(120);
                 ESP.restart();
+            } else if (c == C_STOPRECV) {
+                fwbsrv::disarm();
+                go(P_MENU);
+                Serial.println("recv cancelled");
             }
         }
     } else if (e.kind == btn::LONG && e.id == btn::OK) {
@@ -726,8 +768,13 @@ static void onBtn(const btn::Ev& e) {
         }
         case P_RECV: {
             if (ok && e.id == btn::OK) {
-                fwbsrv::disarm();
-                go(P_MENU);
+                if (fwbsrv::lastResult() != fwbsrv::RS_NONE ||
+                    (fwbsrv::rxTotal() == 0 && !fwbsrv::armed())) {
+                    startRecv();                 // 结果页/已关窗 → 再来一次
+                } else {
+                    s_confirm = C_STOPRECV;      // 传输中 → 先问
+                }
+                s_dirty = true;
             }
             return;
         }

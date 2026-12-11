@@ -18,7 +18,7 @@
 namespace cfg {
 
 constexpr const char* FW_NAME = "Passport Launcher";
-constexpr const char* FW_VERSION = "2.1.1";   // 未知大小显示 --（别拿分区容量冒充镜像大小）
+constexpr const char* FW_VERSION = "2.2.0";   // 接收页能报"收的哪个文件/成没成"；回执给发送端
 
 constexpr int W = 240;
 constexpr int H = 320;

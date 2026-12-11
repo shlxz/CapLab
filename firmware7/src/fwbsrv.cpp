@@ -34,6 +34,32 @@ uint32_t s_imgSize   = 0;
 bool     s_hdrOk     = false;
 uint32_t s_rebootAt  = 0;   // 收完 2 秒后自动重启进新固件
 
+/* 当前对话的 blobId（发送端每包随机）与终态。blobId 抄自 HELLO 帧头，
+ * 用于把"校验结论"回给**这一包**的发送端 —— 空口是广播，同组另一台
+ * 正在发的设备也会听到，标对了才不会互相干扰。 */
+uint8_t  s_curBlob   = 0;
+uint8_t  s_result    = RS_NONE;
+
+/* 应用层扩展帧：校验完给发送端报一句结论。
+ *
+ * 为什么需要它：A_DONE 是在"最后一个字节写进 flash"那一刻回的，接收端此时
+ * **才**开始 esp_ota_end + 读回 1.2MB 算 SHA-256。发送端因此只能笼统地说
+ * "字节到了，它可能会切槽"。这一帧补上真正的答案。
+ *
+ * 为什么不写进 fwb.h：fwb 两端必须逐字节一致，而 firmware5（CapTalk Passport
+ * 0.4.9）已经发布 —— 为了一个 UI 提示去动协议、逼所有在跑的 Passport 重刷，
+ * 代价远大于收益。BYE 本来就在协议里定义着（`buildBye`），只是从没用过，
+ * 所以这里直接按它的布局手搓 4 字节，老固件收到会安静忽略，完全向后兼容。 */
+void sendVerdict(bool ok) {
+    uint8_t b[4] = {fwb::MAGIC_CTRL, fwb::T_BYE, s_curBlob,
+                    (uint8_t)(ok ? 0 : 1)};
+    for (int i = 0; i < 2; i++) {          // 发两次：单帧丢包很常见，不值得等 ACK
+        enow::send(b, sizeof b);
+        delay(15);
+    }
+    Serial.printf("verdict blob=%02X %s\n", (unsigned)b[2], ok ? "ok" : "bad");
+}
+
 struct Stats {
     uint32_t arms = 0, helloOk = 0, helloBad = 0, aborts = 0, done = 0;
     uint32_t blocks = 0;
@@ -69,6 +95,7 @@ bool otaBegin(uint32_t imgSize, uint16_t chipId, const uint8_t sha[32],
     s_written = 0;
     s_imgSize = imgSize;
     s_hdrOk = false;
+    s_result = RS_NONE;
     memcpy(s_expect, sha, 32);
     memset(s_name, 0, sizeof s_name);
     if (name) {
@@ -135,16 +162,26 @@ void otaFinish(bool ok, void* ctx) {
         esp_ota_abort(s_h);
         s_st.aborts++;
         s_part = nullptr;
+        s_result = RS_ABORTED;
+        sendVerdict(false);              // 中断也要说一声：发送端才不会一直等
         return;
     }
 
     esp_err_t e = esp_ota_end(s_h);      // IDF 在这里校验整包结构与校验和
     s_st.lastRc = (int32_t)e;
-    if (e != ESP_OK) { s_st.aborts++; s_part = nullptr; return; }
+    if (e != ESP_OK) {
+        s_st.aborts++;
+        s_part = nullptr;
+        s_result = RS_BADSHA;
+        sendVerdict(false);
+        return;
+    }
 
     if (!verifyReadback()) {
         s_st.shaBad++;                   // 写坏了：**不切槽**
         s_part = nullptr;
+        s_result = RS_BADSHA;
+        sendVerdict(false);
         return;
     }
     s_st.shaOk++;
@@ -153,12 +190,17 @@ void otaFinish(bool ok, void* ctx) {
     s_st.lastRc = (int32_t)e;
     if (e == ESP_OK) {
         s_st.done++;
+        s_result = RS_VERIFIED;
         /* 记下"刷进去的是哪个文件"，再记一次"待确认"：
          * 两秒后重启进新固件，若它在启动早期把 otadata 指回来（captalk 会），
          * Launcher 下次起来就会把 try 清掉；没报到就累计 bad，三次后停手。 */
         slot::noteInstalled(s_name, s_imgSize);
         slot::markTrying();
+        sendVerdict(true);               // ★ 先回报，再排重启：发送端只等 4 秒
         s_rebootAt = millis() + 2000;
+    } else {
+        s_result = RS_BADSHA;
+        sendVerdict(false);
     }
     s_part = nullptr;
 }
@@ -190,6 +232,9 @@ void arm(uint32_t windowMs) {
     s_st.helloOk = s_st.helloBad = s_st.aborts = s_st.done = 0;
     s_st.blocks = 0; s_st.wrSum = s_st.wrMax = 0;
     s_st.shaOk = s_st.shaBad = s_st.hdrBad = s_st.orderBad = 0;
+    s_result = RS_NONE;
+    s_curBlob = 0;
+    memset(s_name, 0, sizeof s_name);
     s_rx.begin(kSink, 5, 0x180000u);     // 清掉上一次的残余状态
 }
 
@@ -207,6 +252,8 @@ bool armed() { return s_armed; }
 
 uint32_t rxDone() { return s_rx.nextOff(); }
 uint32_t rxTotal() { return s_imgSize; }
+const char* rxName() { return s_name[0] ? s_name : ""; }
+uint8_t lastResult() { return s_result; }
 
 uint32_t armLeftSec() {
     if (!s_armed) return 0;
@@ -223,6 +270,9 @@ bool onFrame(const uint8_t* d, size_t n, uint32_t nowMs) {
     if (m != fwb::MAGIC_DATA && m != fwb::MAGIC_ACK && m != fwb::MAGIC_CTRL) return false;
 
     init();
+    /* 抄下这一包对话的 blobId（HELLO 帧第 2 字节）。Receiver 认识它但不外露，
+     * 而回报结论时必须标对包 —— 同组第二台正在发的设备也会听到这一帧。 */
+    if (n >= 4 && d[0] == fwb::MAGIC_CTRL && d[1] == fwb::T_HELLO) s_curBlob = d[2];
     bool ack = s_rx.onFrame(d, (uint16_t)n, nowMs);
     if (ack) {
         uint8_t buf[16];
@@ -265,7 +315,7 @@ void cmdStat() {
     uint32_t wrAvg = s_st.blocks ? (s_st.wrSum / s_st.blocks) : 0;
     Serial.printf("fwb armed=%d img=%s size=%u blk=%u wrms=%u/%u sha=%u/%u "
                   "hdrbad=%u orderbad=%u rc=%d aborts=%u done=%u "
-                  "crc=%u dup=%u bad=%u werr=%u state=%u rx=%u\n",
+                  "crc=%u dup=%u bad=%u werr=%u state=%u rx=%u result=%u\n",
                   s_armed ? 1 : 0, s_name, (unsigned)s_imgSize, (unsigned)s_st.blocks,
                   (unsigned)wrAvg, (unsigned)s_st.wrMax,
                   (unsigned)s_st.shaOk, (unsigned)s_st.shaBad,
@@ -273,7 +323,8 @@ void cmdStat() {
                   (int)s_st.lastRc, (unsigned)s_st.aborts, (unsigned)s_st.done,
                   (unsigned)s_rx.crcBad, (unsigned)s_rx.dropDup,
                   (unsigned)s_rx.dropBad, (unsigned)s_rx.werr,
-                  (unsigned)s_rx.state(), (unsigned)s_rx.nextOff());
+                  (unsigned)s_rx.state(), (unsigned)s_rx.nextOff(),
+                  (unsigned)s_result);
 }
 
 }  // namespace fwbsrv

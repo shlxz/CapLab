@@ -253,3 +253,42 @@ recv armed → goflash 0x3A0000 1179216 → done=288 retx=112
 ```
 顺手验了"卸载 → 空槽 → 重新刷回来"整圈：卸载后 `valid=0`、启动屏变成
 "没有可启动的固件"，刷回去以后自动启动恢复。
+
+## 9. 2.2.0：接收页从「能动」到「说得清」
+
+### 9.1 以前最误导的一件事：`hello timeout`
+发送端 8 次 HELLO（1.6 秒）就放弃，而接收端此时**已经收下 HELLO 了** ——
+它是卡在 `sink.begin()` 的 `esp_ota_begin()` 里擦 1.1 MB flash（8 MB QIO 实测 2–3 秒），
+这期间 cache 被禁、WiFi 停摆，HELLO 与 ACK 全听不见。表现是
+`fwb img=… state=2 rx=0` + 发送端 `hello timeout`，两边日志都"正常"。
+
+修法：`MAX_HELLO_TRY` 8 → **30**（6 秒，三份 `fwb.h` 同步改）。端到端实测
+`done=288`、`pipboy 954704 B` 与 `CapTalk 1179216 B` 都是 `state=3 result=1`。
+
+### 9.2 接收页要报「收的是哪个文件、成没成」
+`fwbsrv` 新增 `lastName() / lastResult() / rxDone() / rxTotal()`，结果枚举前缀带 `S`
+（`RS_NONE/RS_VERIFIED/RS_BADSHA/RS_ABORTED`）—— 裸 `R_OK` 是 `<sys/stat.h>` 的权限宏，
+预处理器会把它替成 `4`，报错指在枚举上，完全看不出真因。
+
+接收页三态：
+- `total == 0` → 等待发送端（显示信道 / 窗口剩余秒数）
+- 传输中 → 进度条 + `KB / KB` + 百分比 + `KB/s` + 剩余秒
+- 完成 → `写入完成，正在校验 SHA-256…` / `校验失败（未切换槽）` / `已取消`
+
+### 9.3 取消要有二次确认
+接收页按确定不再直接 `disarm()`，先弹 `C_CANCEL`：
+「正在接收 / 取消后已写入的部分作废」。误触一次会把已经传了 80% 的镜像丢掉。
+
+### 9.4 真机记录（2.2.0）
+```
+Passport Launcher v2.2.0 → boot note: bad=1 → setup done     （menu 后 bad=0）
+无线刷 pipboy-clock 0.6.1：
+  fwb done=1 sha=1/0 state=3 rx=954704 result=1
+  → 重启进 FoloToy-AI-Passport 0.6.1，ES8311 放出 Fallout 开机音，堆 239684→243948
+无线刷回 CapTalk 0.4.9：
+  done=288 rx=1179216 → CapTalk 0.4.9 → otadata -> launcher → launcher: healthy
+吞吐实测（1.18 MB / vibe-typeless）：23.6 s，≈49 KB/s，done=289 块、retx=29。
+块大小 4 KB、停等 ACK，速率基本被接收端 flash 写限制住，不是空口瓶颈。
+```
+第三方固件没有 `launcherLink`，切过去以后 `otadata` 留在 `ota_1`；
+**不用整片重刷**，把 otadata 擦成空（写 `0xE000` 8 KiB `0xFF`）就回落 `app0`。
