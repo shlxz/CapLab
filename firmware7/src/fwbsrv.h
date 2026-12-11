@@ -12,8 +12,10 @@
 //   · esp_ota_end 让 IDF 校验整包结构与校验和
 //   · **读回分区算 SHA-256 与 HELLO 里的对拍** —— 这是唯一能证明"真的写进去了"的一层
 //
-// ⚠ 写 flash 期间 cache 被禁用，主循环不能画屏、不能读 flash 里的常量。
-//   main.cpp 用 fwbsrv::busy() 在传输期间跳过 UI。
+// ⚠ 真正危险的只有**esp_ota_* / esp_partition_read 正在执行的那一小段**（cache 被禁）。
+//   写操作跑在 WiFi 任务里，一次几毫秒，中间有大量空档 —— 主循环在空档里画进度条
+//   是安全的。所以界面的重绘闸门是 inFlash()（"此刻正在动 flash"），
+//   busy()（"整场传输进行中"）只用于别的地方。
 
 #pragma once
 
@@ -46,8 +48,13 @@ const char* rxName();
 enum : uint8_t { RS_NONE = 0, RS_VERIFIED = 1, RS_BADSHA = 2, RS_ABORTED = 3 };
 uint8_t lastResult();
 
-// 正在接收/写入：主循环应跳过 UI 与音频
+// 整场传输进行中（HELLO 之后到终态之前）
 bool busy();
+
+/* 此刻正在动 flash（正在执行 esp_ota_* / esp_partition_read）。
+ * 只有这一个窗口里主循环不许碰 flash 里的任何东西（字体表、常量）。
+ * 由 WiFi 任务里的 sink 置位/清零，主循环只读。 */
+bool inFlash();
 
 // 在 enow 收帧分发处调用。返回 true = 这帧属于 FWB，已被吃下
 bool onFrame(const uint8_t* d, size_t n, uint32_t nowMs);

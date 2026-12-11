@@ -9,7 +9,7 @@
 // 四条铁律（改代码前先看）：
 //   1. 只写 ota_1。Launcher 自己住在 ota_0，**绝不擦自己的槽** —— 那是唯一能救命的地方。
 //   2. 切槽前先记账（slot::markTrying），用户固件报到才清；连续三次没报到就停手。
-//   3. 写 flash 期间（fwbsrv::busy()）不画屏、不读 flash、不做任何可能崩的事。
+//   3. 正在动 flash 的那几毫秒（fwbsrv::inFlash()）不画屏、不读 flash。
 //   4. 屏初始化顺序照抄能跑的那份（delay(200) → screen.begin() → ui::begin()），
 //      自创顺序实测会让整机连 USB 都不响应。
 //
@@ -505,7 +505,7 @@ static void drawRecv() {
         ui::cn(cfg::MARGIN, 184, cfg::DIM, "接收期间不要断电。");
     } else {
         /* 传输中。★ 这一屏刷不了：esp_ota_write 期间 cache 被禁，另一核读 flash
-         * 里的字体表会直接 panic —— 所以 loop 里用 busy() 整段跳过重绘。
+         * 里的字体表会 panic —— 所以 loop 里用 inFlash() 跳过重绘（不是整场传输）。
          * 这里画的内容是"进入这一屏时"的快照，真正可信的进度看结果页。 */
         ui::cnFit(cfg::MARGIN, 34, cfg::W - cfg::MARGIN * 2, cfg::TEXT,
                   nm[0] ? nm : "正在写入 ota_1");
@@ -1047,9 +1047,10 @@ void loop() {
         }
     }
 
-    /* 重绘：写 flash 期间不碰屏（cache 被禁，读常量会崩）。
-     * 启动屏 100ms 刷一次倒计时条；接收页 250ms；其它页靠脏标记。 */
-    if (!fwbsrv::busy()) {
+    /* 重绘：只有"正在动 flash"的那几毫秒不许碰屏（cache 被禁，读字体表会 panic）。
+     * 整场传输都跳过的话，接收页会冻在 0% 直到结束 —— 那正是用户最需要看进度的 20 秒。
+     * 启动屏 100ms 刷倒计时条；接收页 250ms；其它页靠脏标记。 */
+    if (!fwbsrv::inFlash()) {
         if (s_page == P_MENU && s_splash) {
             if (now - s_drawAt >= 100) drawSplash(true);
         } else if (s_page == P_RECV) {

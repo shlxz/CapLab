@@ -18,7 +18,7 @@
 namespace cfg {
 
 constexpr const char* FW_NAME = "Passport Launcher";
-constexpr const char* FW_VERSION = "2.2.0";   // 接收页能报"收的哪个文件/成没成"；回执给发送端
+constexpr const char* FW_VERSION = "2.2.1";   // 重绘闸门改 inFlash()：接收页在传输中真的会走进度（2.2.0 冻在 0%）
 
 constexpr int W = 240;
 constexpr int H = 320;

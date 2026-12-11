@@ -24,6 +24,15 @@ bool     s_inited   = false;
 bool     s_armed    = false;
 uint32_t s_armUntil = 0;
 
+/* WiFi 任务里在执行 flash 操作时置 1，主循环据此决定"这一帧能不能画"。
+ * volatile：两个任务之间只有这一个信号，不需要别的同步。 */
+volatile bool s_inFlash = false;
+
+struct FlashGuard {
+    FlashGuard()  { s_inFlash = true; }
+    ~FlashGuard() { s_inFlash = false; }
+};
+
 const esp_partition_t* s_part = nullptr;
 esp_ota_handle_t       s_h    = 0;
 bool     s_open     = false;
@@ -87,7 +96,11 @@ bool otaBegin(uint32_t imgSize, uint16_t chipId, const uint8_t sha[32],
         s_open = false;
     }
     // 传 image_size 让 IDF 只擦"这块要用的"扇区，不整槽抹掉
-    esp_err_t e = esp_ota_begin(s_part, imgSize, &s_h);
+    esp_err_t e;
+    {
+        FlashGuard g;                    // 擦 1.1MB 要 2~3 秒，这期间绝不画屏
+        e = esp_ota_begin(s_part, imgSize, &s_h);
+    }
     s_st.lastRc = (int32_t)e;
     if (e != ESP_OK) { s_st.helloBad++; return false; }
 
@@ -123,8 +136,16 @@ int otaWrite(uint32_t off, const uint8_t* data, uint32_t len, void* ctx) {
         s_hdrOk = true;
     }
 
+    /* 协议层已经按 imgSize 校验过帧长，这里再守一道：万一以后换了发送端，
+     * 超出声明的字节绝不能悄悄写进槽里（那会让"读回比对"只校验前缀，通过得很假）。 */
+    if (off + len > s_imgSize) { s_st.orderBad++; return 5; }
+
     uint32_t t0 = millis();
-    esp_err_t e = esp_ota_write(s_h, data, len);
+    esp_err_t e;
+    {
+        FlashGuard g;
+        e = esp_ota_write(s_h, data, len);
+    }
     uint32_t dt = millis() - t0;
     s_st.wrSum += dt;
     if (dt > s_st.wrMax) s_st.wrMax = dt;
@@ -137,9 +158,10 @@ int otaWrite(uint32_t off, const uint8_t* data, uint32_t len, void* ctx) {
 
 // 读回分区算 SHA-256 与 HELLO 对拍。分段读，绝不整包进内存。
 bool verifyReadback() {
+    FlashGuard g;                        // 读 1.2MB 全程要 cache
     sha::Sha256 ctx;
     ctx.init();
-    uint8_t buf[4096];
+    static uint8_t buf[4096];            // 4KB 别放栈上：C3 的 loop/WiFi 任务栈都不宽裕
     uint32_t left = s_imgSize, off = 0;
     while (left) {
         uint32_t take = left > sizeof buf ? sizeof buf : left;
@@ -167,7 +189,11 @@ void otaFinish(bool ok, void* ctx) {
         return;
     }
 
-    esp_err_t e = esp_ota_end(s_h);      // IDF 在这里校验整包结构与校验和
+    esp_err_t e;
+    {
+        FlashGuard g;
+        e = esp_ota_end(s_h);            // IDF 在这里校验整包结构与校验和
+    }
     s_st.lastRc = (int32_t)e;
     if (e != ESP_OK) {
         s_st.aborts++;
@@ -262,6 +288,7 @@ uint32_t armLeftSec() {
 }
 
 bool busy() { return s_open || (s_rx.state() == fwb::R_RECV); }
+bool inFlash() { return s_inFlash; }
 
 bool onFrame(const uint8_t* d, size_t n, uint32_t nowMs) {
     if (!s_inited) init();
