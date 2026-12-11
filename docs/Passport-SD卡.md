@@ -118,6 +118,19 @@ esptool.py --chip esp32c3 -p COM6 -b 460800 write_flash 0x0 passlauncher-2.2.0-f
 ⚠ **`CapTalk-Passport-0.4.9-full.bin` 自己不是回程票**：它的 app 段就是 CapTalk，
 写 `0x0` 会把 Launcher 顶掉（2026-12-10 实测踩过，回来是 `pl=0`）。
 
+## 4.1 端到端验收脚本（`tools/wireless_e2e.py`）
+
+```bash
+python tools/wireless_e2e.py --list                                  # SD 上有什么
+python tools/wireless_e2e.py --name pipboy-clock-0.6.1-app.bin       # 装一个
+python tools/wireless_e2e.py --name CapTalk-Passport-0.4.9-app.bin   # 装回基线
+```
+
+它做的事就是本文第 5 节那套确定性时序（清 otadata + 擦 `ota_1` 头 → 等 `setup done`
+→ `menu` → `arm` → `sel/go` → 比对 `final=1` 与 `result=1` → 等重启日志），
+全部断言都落在**设备自己打印的字段**上，不靠 sleep 猜。
+实测一次跑完 23.4 s。
+
 ## 5. 让设备"回到 Launcher"而不重刷（2026-12-11 新增，已实测）
 
 第三方固件没有 `launcherLink`，切过去以后 `otadata` 留在 `ota_1`，之后每次复位都

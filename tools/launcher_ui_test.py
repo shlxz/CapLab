@@ -164,18 +164,26 @@ def main():
     check("关于页返回", dev.field(dev.ui(), "page"), 0)
 
     print("== 6. 固件管理页 ==")
-    dev.cmd("key down", 0.18)              # sel -> 1 固件管理
-    dev.cmd("key ok", 0.5)
-    check("进固件页 page=3", dev.field(dev.ui(), "page"), 3)
-    dev.cmd("key down", 0.18)              # sel -> 1 卸载
-    dev.cmd("key ok", 0.4)
-    check("卸载弹确认框", dev.field(dev.ui(), "confirm"), 1)
-    dev.cmd("key up", 0.3)                 # 取消
-    check("上键取消确认框", dev.field(dev.ui(), "confirm"), 0)
-    dev.cmd("key down", 0.18)
-    dev.cmd("key down", 0.18)              # sel -> 2 返回
-    dev.cmd("key ok", 0.6)
-    check("固件页返回", dev.field(dev.ui(), "page"), 0)
+    # ota_1 空（刚擦过头/刚卸载）时「固件管理」是不可进的空页，导航会整体错位。
+    # 别让它变成假红：先问 apps，没装固件就明确跳过。
+    apps = dev.cmd("apps", 0.4)
+    has_fw = any("ota_1" in l and "valid=1" in l for l in apps.splitlines())
+    if not has_fw:
+        print("  [SKIP] ota_1 里没有固件（%s）" % " / ".join(
+            l for l in apps.splitlines() if "ota_1" in l))
+    else:
+        dev.cmd("key down", 0.18)              # sel -> 1 固件管理
+        dev.cmd("key ok", 0.5)
+        check("进固件页 page=3", dev.field(dev.ui(), "page"), 3)
+        dev.cmd("key down", 0.18)              # sel -> 1 卸载
+        dev.cmd("key ok", 0.4)
+        check("卸载弹确认框", dev.field(dev.ui(), "confirm"), 1)
+        dev.cmd("key up", 0.3)                 # 取消
+        check("上键取消确认框", dev.field(dev.ui(), "confirm"), 0)
+        dev.cmd("key down", 0.18)
+        dev.cmd("key down", 0.18)              # sel -> 2 返回
+        dev.cmd("key ok", 0.6)
+        check("固件页返回", dev.field(dev.ui(), "page"), 0)
 
     print("== 7. 收尾：恢复默认 ==")
     dev.cmd("factory", 0.4)

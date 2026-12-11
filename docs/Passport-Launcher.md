@@ -288,6 +288,8 @@ Passport Launcher v2.2.0 → boot note: bad=1 → setup done     （menu 后 bad
 无线刷回 CapTalk 0.4.9：
   done=288 rx=1179216 → CapTalk 0.4.9 → otadata -> launcher → launcher: healthy
 吞吐实测（1.18 MB / vibe-typeless）：23.6 s，≈49 KB/s，done=289 块、retx=29。
+全自动复跑：`python tools/wireless_e2e.py --name <文件>`（23.4 s 一次跑完，含校验与重启判定）。
+UI 回归：装了固件 21/21；`ota_1` 空时自动 `[SKIP] 固件管理页` 并报 17/17，不再假红。
 块大小 4 KB、停等 ACK，速率基本被接收端 flash 写限制住，不是空口瓶颈。
 ```
 第三方固件没有 `launcherLink`，切过去以后 `otadata` 留在 `ota_1`；
