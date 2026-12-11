@@ -18,7 +18,7 @@
 namespace cfg {
 
 constexpr const char* FW_NAME = "Passport Launcher";
-constexpr const char* FW_VERSION = "2.2.3";   // 切槽前扫"会重写分区表"的镜像（MetaPass 2.4.0 把设备刷成只剩背光）
+constexpr const char* FW_VERSION = "2.2.7";   // 预擦整片 + HELLO ACK 延后 30ms（半双工撞车）；发送端 HELLO 窗口 16s
 
 constexpr int W = 240;
 constexpr int H = 320;

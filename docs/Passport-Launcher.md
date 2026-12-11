@@ -373,3 +373,73 @@ Cardputer: bye blob=C6 reason=1 / end st=4 done=276 final=0
 bootloader 会去起 `ota_1` 而不是刚拼进 `app0` 的 Launcher —— 实测刷 2.2.3 的 full
 回来的是 CapTalk 0.4.10。现在拼包时把 `0xE000`~`0x10000` 抹成 `FF`，
 "写 `0x0` 回来的一定是 Launcher"才成立。
+
+## 11. 2.2.7：HELLO 的 ACK 不能"秒回"（半双工撞车）
+
+2.2.6 及以前，**1.3 MB 的固件无线刷不进去**，而且两边的日志都看不出问题：
+
+```
+接收端  fwb img=BookReader-Passport-0.1.0-app.bin size=1314976
+        blk=0 wrms=0/0 aborts=1 done=0 state=4 result=3
+发送端  end st=5 done=0 retx=0 final=-1 fail=hello timeout
+```
+
+`img=` 有值说明 HELLO 收到了、`esp_ota_begin` 也成功了；`blk=0` 说明一块数据都
+没开始。也就是"握手的第二步断了"。
+
+### 11.1 表面原因：预擦吃掉了 HELLO 窗口
+
+`esp_ota_begin(part, imgSize)` 传了 image_size，IDF 会把整个镜像区**先擦掉**：
+
+| 镜像 | 扇区数 | 预擦耗时 |
+|---|---|---|
+| CapTalk 1.18 MB | 288 | ≈5~6 s |
+| BookReader 1.31 MB | 322 | ≈8~10 s |
+
+这期间 cache 被禁、WiFi 停摆，ACK 一个都发不出去。而发送端 `MAX_HELLO_TRY=30`
+只等 6 秒 —— 1.18 MB 刚好卡在边缘（所以以前"能用"），1.31 MB 必挂。
+
+→ 把 `MAX_HELLO_TRY` 提到 80（16 秒）、`T_RX_STALL` 提到 25 秒。
+
+### 11.2 真正的原因：ACK 撞在发送窗口里
+
+改完窗口还是 `hello timeout`。加打印才看见接收端**一直在回 ACK**：
+
+```
+dbg ack blob=AA len=16 st=0 sent=1 up=1     ×40（连发 40 轮，全部"发出去了"）
+```
+
+而发送端一次都没收到。
+
+ESP-NOW 是**半双工**：发送端把 HELLO（79 B）推进射频，接收端收到后几毫秒就回
+ACK —— 两个发送窗口直接撞在一起，ACK 在那次发送里被吞。发送端于是重发 HELLO，
+接收端再秒回 ACK，再撞……形成 100% 丢包的死循环。
+
+**以前能过纯属巧合**：那时 ACK 被 5~6 秒的预擦拖着，发出来的时候发送端早已
+进入两次 HELLO 之间的空闲期，正好收得到。**预擦反而是它的保护伞。**
+
+所以"把预擦去掉"是个陷阱。试过 `esp_ota_begin(..., OTA_SIZE_UNKNOWN)` +
+在 `otaWrite` 里每块自己擦一个扇区：ACK 变成秒回、不撞了，HELLO 也过了，
+但每块多 7~10 ms 盲区，停等协议的节奏被拖垮 —— 实测稳定卡在 ~49%
+（`retx=180` = 18 帧 × 10 次重试）报 `block timeout`。
+
+**正确的组合是三条一起**：
+
+| 改动 | 位置 |
+|---|---|
+| HELLO 窗口 6 s → 16 s | `fwb.h::MAX_HELLO_TRY` 30→80 |
+| 断链判定 10 s → 25 s | `fwb.h::T_RX_STALL` |
+| **HELLO 的 ACK 延迟 30 ms 再发** | `fwbsrv.cpp::onFrame`，判据 `blockOff == ACK_HELLO_MARK` |
+
+数据块的 ACK **不能**延迟 —— 那是停等协议的节奏，延迟直接砍吞吐。
+
+### 11.3 真机验收
+
+```
+CapTalk 0.4.10    1,179,216 B   done=288 retx=18 final=1   34 s
+BookReader 0.1.0  1,314,976 B   done=322 retx=21 final=1   37 s
+```
+两次都是 `verdict ok` → 切槽 → `fwb 重启进入新固件` → 新固件正常跑。
+
+⚠ 发送端配套升到 **AP-Flasher 1.1.2**（同样只改了 `MAX_HELLO_TRY`）。
+2.2.7 + 1.1.1 组合刷 ≤1.1 MB 仍可用，1.3 MB 会超时。

@@ -113,10 +113,18 @@ bool otaBegin(uint32_t imgSize, uint16_t chipId, const uint8_t sha[32],
         esp_ota_abort(s_h);
         s_open = false;
     }
-    // 传 image_size 让 IDF 只擦"这块要用的"扇区，不整槽抹掉
+    /* 传 image_size：让 IDF 一次把这块镜像要用的扇区全擦好。
+     *
+     * 代价是这一下要 5~10 秒（1.18MB≈288 扇区、1.31MB≈322 扇区），期间 cache 停、
+     * WiFi 停摆，HELLO 的 ACK 只能等擦完才发得出去 —— 所以发送端必须肯盲等：
+     * 那就是 MAX_HELLO_TRY=80（16 秒）。
+     *
+     * 也试过反过来（OTA_SIZE_UNKNOWN、每块自己擦一个扇区），能在 100ms 内 ACK，
+     * 但每块多 7~10ms 盲区，实测稳定卡在 ~49%（retx=180 = 18帧×10次）超时。
+     * 停等协议对"每块写窗口"很敏感，所以还是预擦。 */
     esp_err_t e;
     {
-        FlashGuard g;                    // 擦 1.1MB 要 2~3 秒，这期间绝不画屏
+        FlashGuard g;
         e = esp_ota_begin(s_part, imgSize, &s_h);
     }
     s_st.lastRc = (int32_t)e;
@@ -418,7 +426,28 @@ bool onFrame(const uint8_t* d, size_t n, uint32_t nowMs) {
     if (ack) {
         uint8_t buf[16];
         uint16_t len = 0;
-        if (s_rx.takeAck(buf, &len) && len) enow::send(buf, len);
+        if (s_rx.takeAck(buf, &len) && len) {
+            /* ★ HELLO 的 ACK 必须晚 30ms 再发（2026-12-12 实测定位）。
+             *
+             * ESP-NOW 是半双工：发送端刚把 HELLO（79B）推进射频，我们收到后
+             * 几毫秒就回 ACK —— 两个发送窗口直接撞在一起，ACK 在那次发送里被
+             * 吞掉。于是发送端重发 HELLO，我们再立刻回 ACK，再撞……形成
+             * 100% 丢包的死循环。实测连发 40 轮 ACK 全是 `sent=1`、对端一次
+             * 都没收到，日志上两边都"正常"：
+             *     revc: dbg ack blob=AA len=16 st=0 sent=1 up=1   ×40
+             *     send: end st=5 blk=0 final=-1 fail=hello timeout
+             *
+             * 以前能过纯属巧合：那会儿 `esp_ota_begin(part, imgSize)` 会先预擦
+             * 5~6 秒，ACK 出来时发送端早已进入两次 HELLO 之间的空闲期，正好收得到。
+             * 把预擦改成按块擦（见 otaBegin 的注释）之后 ACK 变快，反而必撞。
+             *
+             * 只对 HELLO 的 ACK 延迟（blockOff == ACK_HELLO_MARK，位于帧尾 12..16）；
+             * 数据块的 ACK 不能延迟 —— 那是停等协议的节奏，延迟直接砍吞吐。 */
+            const uint32_t blockOff = (uint32_t)buf[12] | ((uint32_t)buf[13] << 8) |
+                                      ((uint32_t)buf[14] << 16) | ((uint32_t)buf[15] << 24);
+            if (len >= 16 && blockOff == fwb::ACK_HELLO_MARK) delay(30);
+            enow::send(buf, len);
+        }
     }
     unlockBus();
     return true;

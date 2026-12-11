@@ -62,14 +62,23 @@ constexpr uint32_t T_BLOCK_RETRY  = 140;   // 整块/缺帧重发超时
 constexpr uint32_t T_PARTIAL_ACK  = 55;    // 块内缺帧时接收端主动回部分 ACK 的间隔
 /* 接收端等 DATA 的上限。正常节奏里最长的静默是"发送端正等整块 ACK"（<=140ms），
  * 4KB 一读 SD 也就几毫秒，所以 10 秒只可能是对端没了。 */
-constexpr uint32_t T_RX_STALL     = 10000;
+/* ★ 2026-12-12：改成 25 秒。原来 10 秒是按 1.1MB（CapTalk）定的，
+ * 而 `esp_ota_begin(part, imgSize)` 会先把整个镜像区擦掉：
+ * 1.31MB（BookReader）要擦 322 个 4KB 扇区 ≈ 8~10 秒，
+ * 期间一块 DATA 都收不到 —— 10 秒刚好判死，且是最难查的那种
+ * "两边日志都正常但就是失败"。 */
+constexpr uint32_t T_RX_STALL     = 25000;
 /* ★ 8 次（1.6 秒）在真机上不够，会稳定地报 "hello timeout" 而接收端其实已经
  * 收下 HELLO 了（`fwb img=<文件名>`、`state=2 R_RECV`、`rx=0`）。
  * 根因不是丢帧，是**接收端处理 HELLO 时同步擦 flash**：`sink.begin()` 里
  * `esp_ota_begin()` 要擦 1.1MB（8MB QIO 实测 2~3 秒），这期间 cache 被禁、
  * WiFi 停摆，HELLO 与 ACK 全部听不见。擦完才回 ACK，而发送端早就放弃了。
  * 30 × 200ms = 6 秒，覆盖"最慢的擦除 + 一轮重传"。 */
-constexpr uint8_t  MAX_HELLO_TRY  = 30;
+/* ★ 2026-12-12：30 次（6 秒）对 1.31MB 的镜像仍然不够。
+ * 擦除时间与 imgSize 成正比：1.18MB≈5.8s（边缘能过）、1.31MB≈8~10s（必超）。
+ * 发送端在这段时间里只能盲等，收不到任何 ACK。
+ * 80 × 200ms = 16 秒，覆盖 1.5MB 槽满（1.44MB≈11s）+ 一轮重传。 */
+constexpr uint8_t  MAX_HELLO_TRY  = 80;
 constexpr uint8_t  MAX_BLOCK_TRY  = 10;
 
 constexpr const char* CTRL_NAME_MAX_NOTE = "nameLen<=64";
