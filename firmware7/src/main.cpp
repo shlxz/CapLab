@@ -455,9 +455,11 @@ static void drawRecv() {
          * 校验失败时说"未切槽，旧固件照常启动"，用户才知道不用管它。 */
         const char* title = (res == fwbsrv::RS_VERIFIED)      ? "校验通过"
                           : (res == fwbsrv::RS_BADSHA)  ? "校验失败"
+                          : (res == fwbsrv::RS_UNSAFE)  ? "拒绝安装"
                                                        : "已中断";
         const uint16_t tc = (res == fwbsrv::RS_VERIFIED) ? cfg::OK
-                          : (res == fwbsrv::RS_BADSHA) ? cfg::DANGER : cfg::WARN;
+                          : (res == fwbsrv::RS_BADSHA
+                             || res == fwbsrv::RS_UNSAFE) ? cfg::DANGER : cfg::WARN;
         ui::panel(cfg::MARGIN, 34, cfg::W - cfg::MARGIN * 2, 92, cfg::SURFACE, cfg::LINE, 6);
         ui::cn(cfg::MARGIN + 10, 42, tc, title);
         if (res == fwbsrv::RS_VERIFIED) {
@@ -468,6 +470,12 @@ static void drawRecv() {
             ui::cn(cfg::MARGIN + 10, 64, cfg::TEXT, "未切槽：旧固件照常启动");
             ui::cn(cfg::MARGIN + 10, 86, cfg::MUTED, "多半是这一包写坏了，重发一次");
             ui::cn(cfg::MARGIN + 10, 106, cfg::DIM, "按 ● 重新进入接收");
+        } else if (res == fwbsrv::RS_UNSAFE) {
+            /* 校验是通过的，问题在"装上就回不来了"——所以文案不能说"重发一次"，
+             * 那会让用户以为是传输抖动。说清后果 + 换什么路子。 */
+            ui::cn(cfg::MARGIN + 10, 64, cfg::TEXT, "未切槽：它会重写分区表");
+            ui::cn(cfg::MARGIN + 10, 86, cfg::MUTED, "装上就起不来，只剩背光");
+            ui::cn(cfg::MARGIN + 10, 106, cfg::DIM, "要装只能 USB 整片刷");
         } else {
             ui::cn(cfg::MARGIN + 10, 64, cfg::TEXT, "对端断开了，本次写入作废");
             ui::cn(cfg::MARGIN + 10, 86, cfg::MUTED, "旧固件完好，可以再来一次");

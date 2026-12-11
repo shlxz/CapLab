@@ -41,11 +41,13 @@ uint32_t rxTotal();         // 本次镜像总字节（未开始为 0）
  * 可信度：后者一眼就能看出是不是点错了文件。 */
 const char* rxName();
 
-// 终态（给结果提示用）：0 = 无结论 / 1 = 校验通过已切槽 / 2 = 校验失败未切槽 / 3 = 中断
+// 终态（给结果提示用）：0 = 无结论 / 1 = 校验通过已切槽 / 2 = 校验失败未切槽 /
+//                       3 = 中断 / 4 = 镜像会把分区表换掉，拒绝切槽
 /* ⚠ 前缀必须带 S：`R_OK` 是 newlib <sys/stat.h> 里的权限宏，直接用会被
  * 预处理器替成 4，报的错是"expected unqualified-id before numeric constant"，
  * 位置指在枚举上，完全看不出真正原因（编译踩过）。 */
-enum : uint8_t { RS_NONE = 0, RS_VERIFIED = 1, RS_BADSHA = 2, RS_ABORTED = 3 };
+enum : uint8_t { RS_NONE = 0, RS_VERIFIED = 1, RS_BADSHA = 2, RS_ABORTED = 3,
+                 RS_UNSAFE = 4 };
 uint8_t lastResult();
 
 // 整场传输进行中（HELLO 之后到终态之前）

@@ -26,6 +26,8 @@ import struct
 import sys
 
 APP0_OFF = 0x20000
+OTA_OFF  = 0xE000      # otadata：拼出来的包里必须留空，否则会去起 ota_1
+OTA_LEN  = 0x2000
 
 
 def read_table(d):
@@ -69,7 +71,14 @@ def main():
     if chip != 5:
         sys.exit("[FAIL] app chip_id=%d，不是 ESP32-C3" % chip)
 
-    out = base[:APP0_OFF] + app
+    out = bytearray(base[:APP0_OFF] + app)
+    # otadata 必须抹平。base 里那条记录可能指向 ota_1，而 ota_1 里往往还躺着上一个
+    # 用户固件（CapTalk / 某个社区固件）—— 不清的话，写 0x0 之后 bootloader 会去起
+    # ota_1，而不是刚拼进 app0 的 Launcher。2026-12-11 实测：刷 2.2.3 的 full 回来的是
+    # CapTalk 0.4.10，因为 base（2.2.2 的 full）在 0xE000 留了一条 seq=1 的记录。
+    # 全 FF = 没有有效记录 → bootloader 走第一个 app 分区，也就是 app0。
+    out[OTA_OFF:OTA_OFF + OTA_LEN] = b"\xff" * OTA_LEN
+    out = bytes(out)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     open(a.out, "wb").write(out)
 
@@ -80,7 +89,7 @@ def main():
     print("out   %s" % a.out)
     print("      %d B (%.2f MB)   sha256 %s"
           % (len(out), len(out) / 1048576, hashlib.sha256(out).hexdigest()[:16]))
-    print("      写 0x0 → 复位后进 app0（otadata 在 base 里是空的/无效的）")
+    print("      写 0x0 → 复位后进 app0（otadata 已抹成 FF，不会再被 ota_1 抢走）")
     return 0
 
 

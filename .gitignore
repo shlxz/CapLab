@@ -45,4 +45,4 @@ temp/
 # flash_passport.py 自动备份的 OEM app0 —— 备份类不入库
 release/passport-oem-app0.bin
 
-release/community/
+release/community/*.bin

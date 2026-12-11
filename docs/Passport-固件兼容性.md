@@ -201,8 +201,9 @@ Launcher 被顶掉，得再补写 `pl-app → 0x20000` + `0.4.9-app → 0x1A0000
 
 | 类别 | 数量 | 说明 |
 |---|---|---|
-| 可无线 | 9 | app 段 ≤1.5 MB 且是合法 app 镜像：pipboy-clock 0.6.1 / codex-passport 1.0.0 / codex-buddy 1.0.1 / metapass 2.4.0 / macos-voice-remote 0.1.1 / vibe-typeless 0.4.2 / niulai 0.2.0 / pocket-calendar 0.1.0 / passport-tv 1.3.0 |
-| 只能 USB | 8 | cyberyao 1.3.0 / qoder-passport 0.1.0 / vibe-companion 1.0.3 / passport-os 0.1.0 / tokens-kanban v33 / all-in-one 0.5.52 / muse-passport 1.0.5 / codex-companion 0.2.6 |
+| 可无线 | 8 | app 段 ≤1.5 MB 且是合法 app 镜像：pipboy-clock 0.6.1 / codex-passport 1.0.0 / codex-buddy 1.0.1 / macos-voice-remote 0.1.1 / vibe-typeless 0.4.2 / niulai 0.2.0 / pocket-calendar 0.1.0 / passport-tv 1.3.0 |
+| 只能 USB（体积） | 8 | cyberyao 1.3.0 / qoder-passport 0.1.0 / vibe-companion 1.0.3 / passport-os 0.1.0 / tokens-kanban v33 / all-in-one 0.5.52 / muse-passport 1.0.5 / codex-companion 0.2.6 |
+| 只能 USB（会改分区表） | 1 | **metapass 2.4.0** —— 体积合格、镜像合法，但它跑起来会把分区表换掉，无线刷必砖 |
 
 ⚠ 判据不是"大小"一条：`codex-companion-0.2.6-full.bin` 只有 1.66 MB 也进不了无线 ——
 它是整包（`0x8000` 是分区表），无线通道只认 app 镜像。
@@ -211,3 +212,61 @@ Launcher 被顶掉，得再补写 `pl-app → 0x20000` + `0.4.9-app → 0x1A0000
 重启跑起 FoloToy-AI-Passport 0.6.1，ES8311 出声正常；再无线装回 CapTalk 0.4.9
 （`done=288`）→ `launcher: healthy`。**整条链路（SD → Cardputer → ESP-NOW →
 Launcher → 切槽 → 启动）闭环。**
+
+## 10. ★ 第三类：体积合格但会重写分区表（2026-12-11 事故）
+
+`metapass-2.4.0-app.bin`（1.07 MB）四道判据全过：`0xE9` / `chip_id==5` /
+`0x8000` 处不是 `AA 50` / 不超 1.5 MB。无线写进 `ota_1` 也完全成功，
+读回 SHA 与发送端一致（`sha=1/0 rx=1126796`）。**然后它就是一个砖。**
+
+它启动后按自己的布局重写分区表：
+
+| | Launcher | MetaPass |
+|---|---|---|
+| app | `app0 0x20000`、`ota_1 0x1A0000` | `factory 0x10000`（1472 KB） |
+| 数据 | `spiffs 0x320000` | `pool_0 0x180000` / `pool_1 0x360000` / `cardid` / `store` |
+| otadata | `0xE000` | `0x7FE000` |
+
+换完一复位，bootloader 从 `0x10000` 找 app —— 空的，也没有第二个 app 槽可退，
+于是无限 `bootloader_reset()`：**屏上只剩背光**，串口只有 ROM banner
+（`rst:0x3 (RTC_SW_SYS_RESET)`、`boot:0xa`，`Saved PC` 每轮都是 `0x403cf94c`，
+在 bootloader 的 IRAM 里；**没有任何 app 输出**）。
+
+### 10.1 怎么 10 秒判断是不是这个
+
+| 检查 | 结果 |
+|---|---|
+| 串口发 `stat` / `ui` / `ver` | 完全无回应（app 没跑） |
+| 串口日志 | ROM banner 反复出现、无 `Passport Launcher` / 无 panic |
+| 读 `0x8000` 4 KiB | magic 是 `AA 50`，但 label 出现 `factory` / `pool_0` / `pool_1` / `cardid` / `store`，`otadata` 在 `0x7FE000` |
+| 读 `0x10000` 首 64 B | 全 `FF` —— factory 里根本没 app |
+
+最后一条是铁证：Launcher 的镜像还完好地躺在 `0x20000`（官方布局里那只是 factory
+内部的偏移），bootloader 不看那个地址。
+
+### 10.2 修
+
+```
+esptool.py --port COMx --chip esp32c3 -b 921600 write_flash \
+  0x0 release/pl-2.2.3/passlauncher-2.2.3-full.bin
+```
+
+4 秒。起来后 `stat` 应见 `bad=0 valid=1`，`gotoLauncher: reboot` → `setup done`。
+
+⚠ **这个场景下"清 `0xE000` + 擦 `0x1A0000`"的老办法完全无效**：分区表被换之后，
+`0xE000` 是 nvs、`0x1A0000` 是 `pool_0`、otadata 在 `0x7FE000`。清完照样循环，
+极易误判成"app0 也坏了"。
+
+### 10.3 2.2.3 的防线
+
+Launcher 在**切槽之前**扫镜像里的分区迁移特征（`meta_carve` / `pool_0`+`pool_1` /
+`cardid`+`storeSha256`），命中就不切槽、擦掉刚写的那份、回报 `BYE(1)`，
+屏上显示「拒绝安装：它会重写分区表」。实测：传输跑完 276 块、SHA 对上，
+然后 `result=4 unsafe=1 done=0 page=1` —— **设备停在接收页，旧固件照常跑**。
+18 个镜像里只有 metapass 命中，零误报。
+
+### 10.4 还有一条被误导的
+
+那次 Cardputer 报的是 `final=-1 fail=receiver rejected`，但**传输其实成功了**——
+前一行 `retx=1 final=1` 是块级统计。A_DONE 回执落在 Launcher「2 秒后自动重启」
+的窗口里丢了。所以"报失败"和"真的刷进去了"能同时发生，别拿 `final=-1` 断定没写。

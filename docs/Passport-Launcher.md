@@ -328,3 +328,48 @@ UI 回归：装了固件 21/21；`ota_1` 空时自动 `[SKIP] 固件管理页` �
 ```
 第三方固件没有 `launcherLink`，切过去以后 `otadata` 留在 `ota_1`；
 **不用整片重刷**，把 otadata 擦成空（写 `0xE000` 8 KiB `0xFF`）就回落 `app0`。
+
+⚠ 这条只在**分区表还是 Launcher 这一套**时成立。如果装过会改分区表的固件
+（MetaPass 2.4.0，见第 10 节），`0xE000` 已经不属于 otadata 了 —— 那时只能写回程票 `0x0`。
+
+## 10. 2.2.3：连"能不能装"也要判
+
+2.2.2 之前的口径是"校验通过就切槽"。2026-12-11 被一件事推翻：MetaPass 2.4.0
+体积合格、镜像合法、读回 SHA 也对，装进去 20 秒后设备就只剩背光了 —— 因为它
+**跑起来之后重写分区表**（`app0`/`ota_1` → 官方 `factory@0x10000` + `pool_*`），
+bootloader 之后再找不到 app。事故全貌见 `docs/Passport-固件兼容性.md` 第 10 节。
+
+所以 `doFinalize()` 在 `verifyReadback()` 之后、`esp_ota_set_boot_partition()` 之前
+多了一道 `scanPartitionTakeover()`：分块读那只 4 KB 窗口滚动扫，认三组 needle
+（`meta_carve` / `pool_0`+`pool_1` / `cardid`+`storeSha256`），命中就
+
+1. `esp_partition_erase_range(s_part, 0, 4096)` —— 让 ota_1 回到"空槽"
+2. `s_result = RS_UNSAFE`
+3. `sendVerdict(false)` —— 发送端收到 `BYE(1)`
+4. `return false` —— **不设 `s_rebootAt`**，设备停在结果页，旧固件照常跑
+
+判据设计上只认"组合"不认单词：单看 `pool_0` 有误伤风险，`meta_carve` 这种造出来的
+词才是强特征。18 个镜像（17 个社区 + 自家 CapTalk/Launcher）实测只有 metapass 命中。
+
+串口：`fwb` 末尾多了 `unsafe=<n>`，终态 `result=4`。
+
+真机验证（2026-12-11，COM6/COM7，Cardputer `sel 4` → `go`）：
+
+```
+verdict blob=C6 bad
+fwb armed=1 img=metapass-2.4.0-app.bin size=1126796 blk=276 sha=1/0 rc=0
+    done=0 state=3 rx=1126796 result=4 unsafe=1
+stat pl bad=0 try=0 valid=0 page=1 arm=1 rx=1126796/1126796
+Cardputer: bye blob=C6 reason=1 / end st=4 done=276 final=0
+```
+
+`blk=276` + `sha=1/0` = 整包收完且读回一致；`result=4` + `done=0` + `page=1` =
+拒绝切槽且没重启。随后把 CapTalk 写回 `0x1A0000`、`stat` 复见 `valid=1`。
+
+### 10.1 顺带修掉的一个真 bug（`tools/make_restore_bin.py`）
+
+回程票直接拿 base 的前 `0x20000`，**把 base 里 0xE000 那条 `seq=1` 的 otadata
+记录也带上了**。而 `ota_1` 里往往躺着上一个用户固件（CapTalk），于是写 `0x0` 之后
+bootloader 会去起 `ota_1` 而不是刚拼进 `app0` 的 Launcher —— 实测刷 2.2.3 的 full
+回来的是 CapTalk 0.4.10。现在拼包时把 `0xE000`~`0x10000` 抹成 `FF`，
+"写 `0x0` 回来的一定是 Launcher"才成立。

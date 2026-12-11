@@ -18,7 +18,7 @@
 namespace cfg {
 
 constexpr const char* FW_NAME = "Passport Launcher";
-constexpr const char* FW_VERSION = "2.2.2";   // 重绘闸门改 inFlash()：接收页在传输中真的会走进度（2.2.0 冻在 0%）
+constexpr const char* FW_VERSION = "2.2.3";   // 切槽前扫"会重写分区表"的镜像（MetaPass 2.4.0 把设备刷成只剩背光）
 
 constexpr int W = 240;
 constexpr int H = 320;

@@ -86,6 +86,7 @@ struct Stats {
     uint32_t blocks = 0;
     uint32_t wrSum = 0, wrMax = 0;
     uint32_t shaOk = 0, shaBad = 0, hdrBad = 0, orderBad = 0;
+    uint32_t unsafe = 0;                 // 2.2.3：被"会重写分区表"挡下的次数
     int32_t  lastRc = 0;
     uint32_t lastMs = 0;
 };
@@ -191,6 +192,60 @@ bool verifyReadback() {
     return memcmp(got, s_expect, 32) == 0;
 }
 
+// ── "这个镜像会不会把分区表换掉" ───────────────────────
+/* 事故原型：MetaPass 2.4.0（2026-12-11 实测）。
+ *
+ * 它被无线写进 ota_1 后**能正常启动**，启动后按自己的布局把分区表重写掉：
+ *   我们的： nvs 0x9000 / otadata 0xE000 / app0 0x20000 / ota_1 0x1A0000 / spiffs 0x320000
+ *   它的  ： factory 0x10000 / pool_0 0x180000 / pool_1 0x360000 / cardid / store / otadata 0x7FE000
+ * 重写完一复位，bootloader 从 0x10000 找 app —— 那里是空的，而唯一的 app 分区
+ * 就是 factory 自己，没有别的槽可退 → bootloader_reset() 无限复位。
+ * 屏上只剩背光，串口只有 ROM banner（`rst:0x3` + `Saved PC:0x403cf94c` 每轮相同）。
+ * 而 Launcher 的镜像明明还完好地躺在 0x20000，bootloader 根本不看那个地址。
+ *
+ * 镜像头看不出这件事——它是完全合法的 C3 app（0xE9 / chip_id 5 / 1.07MB）。
+ * 但这类固件必然带着它要建的分区名，所以去字符串里认组合：
+ *   meta_carve                       切分存储池的入口，正常固件不可能有
+ *   pool_0 且 pool_1                 官方布局的一对存储池
+ *   cardid 且 storeSha256            官方布局的设备标识 + 分区表校验
+ * 18 个社区/自研镜像实测：只有 metapass 命中，其余 17 个全为 0（零误报）。
+ *
+ * 命中就**不切槽**：设备保持原状，装不上而不是变砖。 */
+static bool hasNeedle(const uint8_t* p, uint32_t n, const char* s) {
+    const uint32_t k = (uint32_t)strlen(s);
+    if (n < k || k == 0) return false;
+    const uint8_t c0 = (uint8_t)s[0];
+    for (uint32_t i = 0; i + k <= n; i++)
+        if (p[i] == c0 && memcmp(p + i, s, k) == 0) return true;
+    return false;
+}
+
+bool scanPartitionTakeover() {
+    FlashGuard g;
+    /* 4KB + 16 字节重叠窗口：最长的 needle 是 "storeSha256"（11 字节），
+     * 留 15 字节足够跨块边界命中。这块内存必须是 static —— C3 的 WiFi/loop
+     * 任务栈都不宽裕（400KB SRAM 还要分给 WiFi 缓冲）。 */
+    static uint8_t buf[4096 + 16];
+    uint32_t prev = 0, left = s_imgSize, off = 0;
+    bool n1 = false, n2a = false, n2b = false, n3a = false, n3b = false;
+
+    while (left) {
+        uint32_t take = left > 4096u ? 4096u : left;
+        if (esp_partition_read(s_part, off, buf + prev, take) != ESP_OK) return false;
+        const uint32_t n = prev + take;
+        if (!n1  && hasNeedle(buf, n, "meta_carve"))  n1  = true;
+        if (!n2a && hasNeedle(buf, n, "pool_0"))      n2a = true;
+        if (!n2b && hasNeedle(buf, n, "pool_1"))      n2b = true;
+        if (!n3a && hasNeedle(buf, n, "cardid"))      n3a = true;
+        if (!n3b && hasNeedle(buf, n, "storeSha256")) n3b = true;
+        if (n1 || (n2a && n2b) || (n3a && n3b)) return true;   // 早退：不必扫完
+        prev = n > 15u ? 15u : n;
+        memmove(buf, buf + n - prev, prev);
+        off += take; left -= take;
+    }
+    return false;
+}
+
 /* 收尾：esp_ota_end → 读回 1.2MB 算 SHA-256 → 切槽 → 回报 → 排重启。
  *
  * ★ 为什么不在 otaFinish() 里做：ACK 是在 onFrame() **返回之后**才发出去的
@@ -226,6 +281,21 @@ bool doFinalize() {
         return false;
     }
     s_st.shaOk++;
+
+    /* ★ 校验通过 ≠ 能装。MetaPass 2.4.0 是个完全合法的 C3 app，写进来也
+     * 校验得对，但它跑起来之后会重写分区表（见 scanPartitionTakeover 的注释），
+     * 让设备重启后只剩背光。这一类必须在切槽之前挡掉 —— 切了就救不回来了。 */
+    if (scanPartitionTakeover()) {
+        s_st.unsafe++;
+        {
+            FlashGuard g;                // 擦掉刚写的那份，否则界面会把 ota_1 当成"有固件"
+            esp_partition_erase_range(s_part, 0, 4096);
+        }
+        s_part = nullptr;
+        s_result = RS_UNSAFE;
+        sendVerdict(false);
+        return false;                    // 不设 s_rebootAt：设备停在结果页，旧固件照常跑
+    }
 
     e = esp_ota_set_boot_partition(s_part);
     s_st.lastRc = (int32_t)e;
@@ -295,6 +365,7 @@ void arm(uint32_t windowMs) {
     s_st.helloOk = s_st.helloBad = s_st.aborts = s_st.done = 0;
     s_st.blocks = 0; s_st.wrSum = s_st.wrMax = 0;
     s_st.shaOk = s_st.shaBad = s_st.hdrBad = s_st.orderBad = 0;
+    s_st.unsafe = 0;
     s_result = RS_NONE;
     s_curBlob = 0;
     memset(s_name, 0, sizeof s_name);
@@ -396,7 +467,7 @@ void cmdStat() {
     uint32_t wrAvg = s_st.blocks ? (s_st.wrSum / s_st.blocks) : 0;
     Serial.printf("fwb armed=%d img=%s size=%u blk=%u wrms=%u/%u sha=%u/%u "
                   "hdrbad=%u orderbad=%u rc=%d aborts=%u done=%u "
-                  "crc=%u dup=%u bad=%u werr=%u state=%u rx=%u result=%u\n",
+                  "crc=%u dup=%u bad=%u werr=%u state=%u rx=%u result=%u unsafe=%u\n",
                   s_armed ? 1 : 0, s_name, (unsigned)s_imgSize, (unsigned)s_st.blocks,
                   (unsigned)wrAvg, (unsigned)s_st.wrMax,
                   (unsigned)s_st.shaOk, (unsigned)s_st.shaBad,
@@ -405,7 +476,7 @@ void cmdStat() {
                   (unsigned)s_rx.crcBad, (unsigned)s_rx.dropDup,
                   (unsigned)s_rx.dropBad, (unsigned)s_rx.werr,
                   (unsigned)s_rx.state(), (unsigned)s_rx.nextOff(),
-                  (unsigned)s_result);
+                  (unsigned)s_result, (unsigned)s_st.unsafe);
 }
 
 }  // namespace fwbsrv
