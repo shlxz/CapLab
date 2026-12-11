@@ -184,9 +184,12 @@ static void drawSend() {
 static void drawResult() {
     ui::clear();
     const bool allBytes = (s_tx.state() == fwb::S_DONE);
-    const bool verified = allBytes && s_final == 1;
-    const bool badSha    = allBytes && s_final == 0;
-    const bool noReply   = allBytes && s_final < 0;
+    /* 判据只看**接收端的回执**，不看本机状态机：最后一帧 ACK 丢了的时候本机是
+     * S_FAIL，但设备可能已经读回校验、切了槽、2 秒后重启 —— 这时候屏上写
+     * "transfer failed" 会让人把一台装好的机器重刷一遍。 */
+    const bool verified = (s_final == 1);
+    const bool badSha   = (s_final == 0);
+    const bool noReply  = allBytes && s_final < 0;
 
     const char* hdr = verified ? "AP-Flasher  INSTALLED"
                     : badSha   ? "AP-Flasher  CHECK FAILED"
@@ -221,7 +224,7 @@ static void drawResult() {
         ui::text(4, 58, cfg::DIMFG, "It may still have installed fine - check", 1);
         ui::text(4, 70, cfg::DIMFG, "the Passport screen before re-sending.", 1);
     } else {
-        ui::text(4, 46, cfg::WARN, s_tx.failReason(), 1);
+        ui::text(4, 46, cfg::WARN, allBytes ? "no reply (see below)" : s_tx.failReason(), 1);
         /* hello timeout 是本机实测里唯一真出现过的失败：接收端**发得出去但发不到**
          * （发射侧间歇性故障），重启就好。现场最可能做错的动作是反复按发送、
          * 或者去怀疑镜像和分区 —— 所以直接把正确动作写在屏上。 */

@@ -60,8 +60,22 @@ def dict_blob():
     sys.exit("找不到词库（release/*/pydict 下要有 pydict.bin 或 py.idx+py.dat）")
 
 
+def cfg_version(proj):
+    """从 <proj>/src/cfg.h 读 FW_VERSION —— 版本号只有一个来源，别在脚本里另抄一份。"""
+    p = os.path.join(ROOT, proj, "src", "cfg.h")
+    with open(p, encoding="utf-8") as f:
+        for line in f:
+            if "FW_VERSION" in line and '"' in line:
+                return line.split('"')[1]
+    raise SystemExit("cfg.h 里找不到 FW_VERSION")
+
+
 def main():
-    ver = sys.argv[1] if len(sys.argv) > 1 else "0.3.4"
+    src = cfg_version("firmware3")
+    ver = sys.argv[1] if len(sys.argv) > 1 else src
+    if ver != src:
+        sys.exit(f"版本号不一致：cfg.h={src}，命令行={ver}\n"
+                 f"       改了功能就必须递增 cfg.h 的 FW_VERSION，否则同一版本号对应两个二进制。")
     with_dict = "--no-dict" not in sys.argv
     out = os.path.join(ROOT, "release", f"capchat-{ver}")
     os.makedirs(out, exist_ok=True)

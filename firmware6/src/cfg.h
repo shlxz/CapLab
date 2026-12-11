@@ -5,7 +5,7 @@
 
 namespace cfg {
 
-constexpr const char* FW_VERSION = "1.1.0";   // 结果页改为「等设备校验回执」；切行不再整包 sha
+constexpr const char* FW_VERSION = "1.1.1";   // 结果页改为「等设备校验回执」；切行不再整包 sha
 
 // 屏幕（Cardputer ADV 是 240×135 横屏）
 constexpr int W = 240;

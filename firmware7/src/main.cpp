@@ -1063,7 +1063,10 @@ void loop() {
                 s_rxPrev = done;
                 s_rxPrevAt = now;
             }
-            if (now - s_drawAt >= 250) drawRecv();
+            /* 走 draw() 而不是 drawRecv()：接收中按 ● 会弹「取消接收」确认框，
+             * 而确认框只在 draw() 里画。直接调 drawRecv() 的后果是
+             * 屏上什么都不出现，用户再按一次 ● 就把半包 abort 掉了。 */
+            if (now - s_drawAt >= 250) draw();
         } else if (s_dirty) {
             draw();
         }

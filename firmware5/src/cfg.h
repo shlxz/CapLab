@@ -9,7 +9,7 @@
 namespace cfg {
 
 constexpr const char* FW_NAME = "CapTalk";
-constexpr const char* FW_VERSION = "0.4.9";   // 有 Launcher 时把接收交给它，并拒绝在 ota_1 上 arm
+constexpr const char* FW_VERSION = "0.4.10";   // fwb.h 的 MAX_HELLO_TRY 跟到 30（与 6/7 三份一致），行为不变
 
 constexpr int W = 240;
 constexpr int H = 320;

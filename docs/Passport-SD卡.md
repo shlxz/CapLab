@@ -7,9 +7,9 @@ Cardputer 的 SD 卡是这套东西唯一的「仓库」。这份文档回答三
 
 | 目录 | 内容 | 怎么用 |
 |---|---|---|
-| `/apfw` | **app 段，≤1.5 MB**（9 个社区固件 + 我们自己的 CapTalk 0.4.9） | Cardputer 上 AP-Flasher 选文件 → 确定，无线写进 Passport 的 `ota_1` |
+| `/apfw` | **app 段，≤1.5 MB**（9 个社区固件 + 我们自己的 CapTalk 0.4.10） | Cardputer 上 AP-Flasher 选文件 → 确定，无线写进 Passport 的 `ota_1` |
 | `/apfw-usb` | 只能 USB 的 8 个包（app 段 1.9–3.0 MB，或整包换了分区表） | 电脑 `esptool write_flash 0x0 <file>` |
-| `/passport-restore` | `passlauncher-2.2.1-full.bin` 回程票 / `CapTalk-Passport-0.4.9-app.bin` / `FIRMWARE-NOTES.txt` | 写 `0x0` 一条命令回到「app0 = Launcher」 |
+| `/passport-restore` | `passlauncher-2.2.2-full.bin` 回程票 / `CapTalk-Passport-0.4.10-app.bin` / `FIRMWARE-NOTES.txt` | 写 `0x0` 一条命令回到「app0 = Launcher」 |
 
 **为什么分两堆**：无线通道（`fwb` v1）只往 `ota_1` 写，那个槽就是 `0x180000` = 1.5 MB；
 而且接收端 `esp_ota_begin` 只认**单个 app 镜像**（首字节 `0xE9`、`chip_id==5`、
@@ -106,16 +106,16 @@ SD 单块写要十几毫秒，这段时间 CDC 的 RX 环填满就丢字节，�
 `codex-companion-0.2.6-full.bin` 只有 1.66 MB 也进不了无线 —— 它是整包（`0x8000` 是分区表），
 无线通道只认 app 镜像。
 
-## 4. 回程票（`release/pl-2.2.1/passlauncher-2.2.1-full.bin`）
+## 4. 回程票（`release/pl-2.2.2/passlauncher-2.2.2-full.bin`）
 
 `tools/make_restore_bin.py` 拼的：前 `0x20000`（bootloader + 分区表 + phy_init + 空 otadata）
-取自带同款布局的 `CapTalk-Passport-0.4.9-full.bin`，`0x20000` 起换成 Launcher app。
+取自带同款布局的 `CapTalk-Passport-0.4.10-full.bin`，`0x20000` 起换成 Launcher app。
 
 ```
-esptool.py --chip esp32c3 -p COM6 -b 460800 write_flash 0x0 passlauncher-2.2.1-full.bin
+esptool.py --chip esp32c3 -p COM6 -b 460800 write_flash 0x0 passlauncher-2.2.2-full.bin
 ```
 
-⚠ **`CapTalk-Passport-0.4.9-full.bin` 自己不是回程票**：它的 app 段就是 CapTalk，
+⚠ **任何 `CapTalk-Passport-*-full.bin` 自己都不是回程票**：它的 app 段就是 CapTalk，
 写 `0x0` 会把 Launcher 顶掉（2026-12-10 实测踩过，回来是 `pl=0`）。
 
 ## 4.1 端到端验收脚本（`tools/wireless_e2e.py`）
@@ -123,7 +123,7 @@ esptool.py --chip esp32c3 -p COM6 -b 460800 write_flash 0x0 passlauncher-2.2.1-f
 ```bash
 python tools/wireless_e2e.py --list                                  # SD 上有什么
 python tools/wireless_e2e.py --name pipboy-clock-0.6.1-app.bin       # 装一个
-python tools/wireless_e2e.py --name CapTalk-Passport-0.4.9-app.bin   # 装回基线
+python tools/wireless_e2e.py --name CapTalk-Passport-0.4.10-app.bin  # 装回基线
 ```
 
 它做的事就是本文第 5 节那套确定性时序（清 otadata + 擦 `ota_1` 头 → 等 `setup done`

@@ -42,9 +42,12 @@ class Dev:
     def _byte(self, timeout):
         """读一个字节（用于 '.' 窗口应答）。收到 'e' 说明设备报了错。"""
         t0 = time.time()
-        self.s.settimeout(timeout)
+        self.s.settimeout(min(timeout, 5))
         while time.time() - t0 < timeout:
-            c = self.s.recv(1)
+            try:
+                c = self.s.recv(1)
+            except socket.timeout:
+                continue
             if not c:
                 raise RuntimeError("设备断开了连接")
             if c == b'.':
@@ -64,11 +67,17 @@ class Dev:
         return buf.decode('utf8', 'replace').strip()
 
     def line(self, timeout=60):
+        """读一行。★ 别把 socket 超时设成 5 就不管了：`line(300)` 是调用方
+        明确要的预算（传完最后一个字节后设备还要刷 SD 元数据，慢卡会等很久），
+        5 秒静默就抛会把它误判成失败。"""
         buf = b''
         t0 = time.time()
-        self.s.settimeout(5)
+        self.s.settimeout(max(1.0, min(timeout, 10)))
         while time.time() - t0 < timeout:
-            c = self.s.recv(1)
+            try:
+                c = self.s.recv(1)
+            except socket.timeout:
+                continue
             if not c:
                 raise RuntimeError("设备断开了连接")
             buf += c
