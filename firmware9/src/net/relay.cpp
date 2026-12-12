@@ -195,7 +195,10 @@ void loop(uint32_t now) {
     }
     if (s_state == 1 && !s_connecting) {
         s_client.stop();
-        s_client.setTimeout(3000);
+        // connect() 是阻塞调用：中继没起/AP 隔离时会等满这个超时，把主循环
+        // （键盘+串口）整个堵死，按 enter 像死机。局域网正常连接 <50ms，
+        // 250ms 足够；失败则 5 秒退避重试，用户完全无感。别调回 3000。
+        s_client.setTimeout(250);
         Serial.printf("RLY connect %s:%u\n", s_cfg.host, s_cfg.port);
         if (!s_client.connect(s_cfg.host, s_cfg.port)) { fail("connect failed"); return; }
         char hello[80];
