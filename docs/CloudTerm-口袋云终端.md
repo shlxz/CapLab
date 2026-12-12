@@ -80,6 +80,10 @@ Windows 上 `cmd.exe` 走管道模式，中文输出是 GBK，屏上会显示乱
 验收：`python tools/cloudterm_wb.py "只回复四个字：桥接成功"`（本地）、
 `python tools/cloudterm_accept_wb.py`（真机，需 PC 2.4G 热点已开）。
 
+真机端到端已 10/10 通过（2026-12-12）：设备发 `reply exactly: CT_MARK_77`，
+屏上依次出现 `[wb #1] 收到: …`、`CT_MARK_77`、`[wb #1] 完成 34.6s`。
+注意抓屏要等回答帧（约 30 秒），"收到"回显帧会先到，别抓早了。
+
 **2. 烧固件 / 配 WiFi**
 
 ```bash
