@@ -39,7 +39,7 @@ def check(name, ok, detail=""):
 # 1) 起 --wb 中继
 srv_args = argparse.Namespace(
     host="0.0.0.0", port=args.port_tcp, token=args.token, cols=40, rows=6,
-    shell=None, no_pty=True, fake_url="", fake_key="", fake_model="deepseek-chat",
+    shell="cmd.exe", no_pty=True, fake_url="", fake_key="", fake_model="deepseek-chat",
     wb=True, wb_cwd=os.getcwd(), wb_model="", wb_timeout=180,
 )
 srv = Server(srv_args)
