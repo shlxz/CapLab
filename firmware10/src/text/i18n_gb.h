@@ -1,0 +1,25 @@
+// UI 文本的 GB2312 字面量（由 tools/make_hzk.py 同族脚本生成，别手改）
+// 端上不做 UTF-8 转换：协议和字面量一律 GB2312，查表就是位图。
+#pragma once
+
+static const char T_HOME[] = "\xd5\xc6\xc9\xcf\xd7\xc0\xc3\xe6";   // 掌上桌面
+static const char T_WIN[] = "\xb4\xb0\xbf\xda";   // 窗口
+static const char T_FILE[] = "\xce\xc4\xbc\xfe";   // 文件
+static const char T_TERM[] = "\xd6\xd5\xb6\xcb";   // 终端
+static const char T_ZOOM[] = "\xcb\xf5\xc2\xd4";   // 缩略
+static const char T_BACK[] = "\xb7\xb5\xbb\xd8";   // 返回
+static const char T_LOAD[] = "\xb6\xc1\xc8\xa1\xd6\xd0";   // 读取中
+static const char T_EMPTY[] = "\xc3\xbb\xd3\xd0\xc4\xda\xc8\xdd";   // 没有内容
+static const char T_UP[] = "\xc9\xcf\xbc\xb6\xc4\xbf\xc2\xbc";   // 上级目录
+static const char T_NOFONT[] = "\xd7\xd6\xbf\xe2\xc8\xb1\xca\xa7";   // 字库缺失
+static const char T_PIXEL[] = "\xcf\xf1\xcb\xd8\xca\xd3\xcd\xbc";   // 像素视图
+static const char T_NOWIN[] = "\xc8\xa1\xb2\xbb\xb5\xbd\xce\xc4\xd7\xd6";   // 取不到文字
+static const char T_SEL[] = "\xd1\xa1\xd4\xf1";   // 选择
+static const char T_OPEN[] = "\xb4\xf2\xbf\xaa";   // 打开
+static const char T_OK[] = "\xc8\xb7\xb6\xa8";   // 确定
+// 脚注必须 ≤20 格（20×12=240px）：ASCII 在端上也占满 12px 一格，
+// 超了就折到第二行、下半截被 135 高的屏裁掉（踩过）。
+static const char T_FOOT_HOME[] = "\x3b\x2e\x20\xd1\xa1\xd4\xf1\x20\x65\x6e\x74\x65\x72\xbd\xf8\xc8\xeb\x20\x64\x65\x6c\xb7\xb5\xbb\xd8";   // ;. 选择 enter进入 del返回
+static const char T_FOOT_LIST[] = "\x3b\x2e\x20\xd1\xa1\xd4\xf1\x20\x65\x6e\x74\x65\x72\xb4\xf2\xbf\xaa\x20\x64\x65\x6c\xb7\xb5\xbb\xd8";   // ;. 选择 enter打开 del返回
+static const char T_FOOT_READ[] = "\x3b\x2e\x20\xb9\xf6\xb6\xaf\x20\x20\x2c\x2f\x20\xb7\xad\xd2\xb3\x20\x20\x64\x65\x6c\xb7\xb5\xbb\xd8";   // ;. 滚动  ,/ 翻页  del返回
+static const char T_FOOT_PIX[] = "\x66\x6e\x2b\xb7\xbd\xcf\xf2\xc6\xbd\xd2\xc6\x20\x20\x2d\x20\x3d\x20\xcb\xf5\xb7\xc5";   // fn+方向平移  - = 缩放
