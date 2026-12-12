@@ -8,9 +8,9 @@
 
 | 项 | 状态 |
 |---|---|
-| 固件 | `firmware9/`，v0.1.0，已编译通过（1.34MB app / 54KB RAM） |
-| 出包 | `release/cloudterm-0.1.0/`：app.bin（Launcher 装）+ full.bin（整片烧） |
-| 中继服务 | `tools/cloudterm_server.py`，纯标准库，Windows/Linux 通吃 |
+| 固件 | `firmware9/`，**v0.1.1**（当前基线），已编译通过（1.34MB app / 54KB RAM） |
+| 出包 | `release/cloudterm-0.1.1/`（当前）/ `0.1.0/`（可回退）：app.bin（Launcher 装）+ full.bin（整片烧） |
+| 中继服务 | `tools/cloudterm_server.py`，纯标准库；**Windows 双击 `tools/cloudterm_start.bat` 一键起**（打印本机 IP，token=testtoken） |
 | 自测 | `tools/cloudterm_selftest.py`，16/16 PASS（ANSI 渲染 + 真 TCP 闭环） |
 | 真机 | **已验**（2026-12-12，COM7，10/10 PASS + 截图眼见为实，见下） |
 
@@ -133,6 +133,18 @@ C:\...\Cardputer-adv插件>
 配好热点后 PC=`192.168.137.1`、设备=`192.168.137.5`，中继监听 `0.0.0.0:2323`。
 
 `wifi psk` 串口命令用空格切参数，**SSID 不能带空格**（hotspot 名改掉空格）。
+
+### v0.1.1 断线假死修复（同日装机验证）
+
+0.1.0 有个日常致命 bug：中继没起时，relay 每 5 秒退避会调阻塞式
+`WiFiClient::connect()`，3 秒超时期间把整个主循环（键盘+串口）堵死——
+设备断线后按一下 enter 就像死机。验收时中继一直开着所以没暴露。
+修法：`setTimeout(3000)` → `250ms`，正常局域网连接几十毫秒内完成不受影响。
+真机验证：0.1.1 断线状态连敲 8 次 `stat`，**8/8 全响应**（修复前必假死）。
+
+装机通过 M5Launcher 的 **USB 大容量存储模式**（Launcher 里的 USB 选项）：
+设备挂给 PC 当 U 盘 → 把 `CloudTerm-0.1.1-app.bin` 放进 `D:/downloads/` →
+安全弹出 → Launcher 里 Install，不用拔卡。0.1.0 那份留着可回退。
 
 ## 已知边界
 
