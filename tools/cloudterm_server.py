@@ -37,6 +37,12 @@ import threading
 import unicodedata
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    from cloudterm_wb import WorkBuddyBridge
+except ImportError:                      # 桥接模块可选，缺失不影响原功能
+    WorkBuddyBridge = None
+
 CSI_RE = re.compile(r"\x1b\[([0-9;?]*)([A-Za-z@])")
 OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
@@ -353,8 +359,14 @@ def handle(conn: socket.socket, addr, args) -> None:
     screen = Screen(args.cols, args.rows)
     shell = ShellProc(args.shell, not args.no_pty)
     fake = FakeShell(args.fake_url, args.fake_key, args.fake_model)
-    live = shell
-    screen.feed("CloudTerm relay ready | /fake = LLM 假终端 | /real = 真 shell\r\n")
+    wb = (WorkBuddyBridge(cwd=args.wb_cwd or None, model=args.wb_model,
+                          timeout=args.wb_timeout)
+          if getattr(args, "wb", False) and WorkBuddyBridge else None)
+    live = wb or shell
+    hint = ("CloudTerm ready | /wb = WorkBuddy | /fake = LLM | /real = shell\r\n"
+            if wb else
+            "CloudTerm ready | /fake = LLM 假终端 | /real = 真 shell\r\n")
+    screen.feed(hint)
     send_line(conn, "OK %d %d" % (args.cols, args.rows))
     print("[conn] %s shell=%s" % (addr, args.shell), flush=True)
 
@@ -395,6 +407,13 @@ def handle(conn: socket.socket, addr, args) -> None:
                     break
                 text = payload.decode("utf-8", "replace")
                 stripped = text.strip("\r\n")
+                if stripped == "/wb":
+                    if wb is None:
+                        screen.feed("\r\n[wb] 未启用：启动时加 --wb\r\n")
+                    else:
+                        live = wb
+                        screen.feed("\r\n[WorkBuddy bridge: 每行任务交给本机 codebuddy]\r\n")
+                    continue
                 if stripped == "/fake":
                     live = fake
                     screen.feed("\r\n[fake terminal: LLM 扮演的 Linux]\r\n")
@@ -459,6 +478,11 @@ def main() -> int:
     ap.add_argument("--fake-url", default="")
     ap.add_argument("--fake-key", default="")
     ap.add_argument("--fake-model", default="deepseek-chat")
+    ap.add_argument("--wb", action="store_true",
+                    help="启用 WorkBuddy 桥接（每行任务交给 codebuddy CLI）")
+    ap.add_argument("--wb-cwd", default="", help="WorkBuddy 工作目录，默认当前目录")
+    ap.add_argument("--wb-model", default="", help="WorkBuddy 模型别名，默认 CLI 自选")
+    ap.add_argument("--wb-timeout", type=int, default=180, help="单个任务超时秒数")
     args = ap.parse_args()
     if args.shell is None:
         args.shell = "cmd.exe" if os.name == "nt" else "/bin/bash"
