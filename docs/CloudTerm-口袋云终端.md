@@ -49,10 +49,36 @@ python3 tools/cloudterm_server.py --token mysecret --shell /bin/bash
 # 带 LLM 假终端（/fake 切换）
 python tools/cloudterm_server.py --token mysecret \
   --fake-url https://api.deepseek.com/v1/chat/completions --fake-key sk-xxx
+
+# 远程操控 WorkBuddy：设备每行输入当 prompt 发给本机 codebuddy 无头 CLI
+python tools/cloudterm_server.py --token mysecret --wb
 ```
+
+Windows 双击 `tools/cloudterm_start.bat` 默认就是 `--wb` 模式。
 
 Windows 上 `cmd.exe` 走管道模式，中文输出是 GBK，屏上会显示乱码/问号——
 这是 Windows 控制台编码问题，不是协议 bug；Linux 服务器无此问题。
+
+### --wb 模式：用 Cardputer 远程操控 WorkBuddy
+
+设备端敲一行字（≤800 字符）当 prompt，中继转给本机 `codebuddy -p ... --output-format text -y`
+无头 CLI 执行，结果回传到 40×6 屏滚动显示。`/real` 切回真 shell，`/fake` 切假终端，`/help` 看帮助。
+单个任务最多跑 180 秒（`--wb-timeout` 可调），忙时再发会提示等待。
+
+**首次配置（一次性）**：在自己开的 PowerShell 里跑 `codebuddy`，选信任目录 → `Log in via Chinese Site`
+登录一次，凭据落在 `~/.codebuddy`。之后无头 CLI 复用它。
+
+三个已踩过的坑（`tools/cloudterm_wb.py` 已修好）：
+1. **PATH**：codebuddy 装在 WorkBuddy 内置 Node 目录（`~/.workbuddy/binaries/node/versions/*/`），
+   不在系统 PATH。用户级 PATH 已加；脚本用 `shutil.which` 找。
+2. **.cmd 不能直接 CreateProcess**：Windows 上 `codebuddy` 是批处理，Python `subprocess`
+   直接调会 `WinError 2`。改为调同目录 `node.exe` + JS 入口 `bin/codebuddy`。
+3. **环境变量污染**：WorkBuddy 会话注入 `CODEBUDDY_*`（如 `DISABLE_LOCAL_STORAGE=1`），
+   子进程继承后读不到用户自己的登录态，报 `Authentication required`。
+   `_clean_env()` 启动前剥掉这些变量。
+
+验收：`python tools/cloudterm_wb.py "只回复四个字：桥接成功"`（本地）、
+`python tools/cloudterm_accept_wb.py`（真机，需 PC 2.4G 热点已开）。
 
 **2. 烧固件 / 配 WiFi**
 
