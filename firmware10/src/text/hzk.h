@@ -19,7 +19,7 @@ constexpr int CELL = 12;    // 字宽 = 字高
 constexpr int LINE = 13;    // 行距（12 + 1）
 
 bool begin();                        // 校验嵌入的字库符号与长度
-int  slots();                        // 总槽数（6768）
+int  slots();                        // 总槽数（8178 = 87 区 x 94 位）
 int  bytes();                        // 字库字节数
 
 const uint8_t* glyph(uint16_t gb);   // 返回 24B 字形；码不在区间内返回 nullptr

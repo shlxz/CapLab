@@ -14,6 +14,7 @@ namespace ui {
 static uint32_t s_toastAt = 0;
 static char     s_toast[48] = {0};
 static uint16_t s_toastCol = 0;
+static uint32_t s_toastDraw = 0;   // 上次真正画到屏上的时刻（节流用）
 
 void begin() {
     auto& d = M5Cardputer.Display;
@@ -134,6 +135,10 @@ void drawToast(uint32_t now) {
         s_toast[0] = 0;
         return;
     }
+    // 主循环 2ms 一拍，不节流的话这 2.2 秒里会重绘 1000 次 240x15 的块
+    // （SPI 白烧、像素视口下沿肉眼可见地闪）。
+    if ((uint32_t)(now - s_toastDraw) < 40) return;
+    s_toastDraw = now;
     auto& d = M5Cardputer.Display;
     const int y = cfg::VIEW_Y + cfg::VIEW_H - 15;
     d.fillRect(0, y, cfg::W, 15, cfg::INK);

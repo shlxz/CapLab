@@ -48,18 +48,32 @@ def gb(s: str) -> bytes:
     return s.encode("gb2312", "replace")
 
 
-def reflow(lines: list[str], cols: int = COLS) -> list[str]:
+def reflow(lines: list[str], cols: int = COLS, atomic: list[bool] | None = None) -> list[str]:
     """把 UIA 切碎的片段拼成定宽行。
 
     UIA 会把「编辑(」「E」「)」切成三个节点，原样排版就变成一行一个字符。
     规则：短片段（<=7 字）当流连排；长片段（独立成句）前后强制断行；
     纯 ASCII 单字母（菜单快捷键 E/W/H）直接丢。
+
+    `atomic[i]=True` 表示第 i 段是**独立条目**（ListItem：桌面图标、文件列表、
+    下拉项），必须自己占一行 —— 否则四个短名字会被连成
+    "此电脑回收站XLZ控制面板"这种根本没法读的东西。
     """
     out: list[str] = []
     cur = ""
-    for raw in lines:
+    for i, raw in enumerate(lines):
         s = _flat(raw).strip()
         if not s:
+            continue
+        hard = bool(atomic[i]) if atomic else False
+        if hard:
+            if cur:
+                out.append(cur)
+                cur = ""
+            while len(s) > cols:
+                out.append(s[:cols])
+                s = s[cols:]
+            out.append(s)
             continue
         if len(s) <= 2 and s.isascii() and s.isalpha():
             continue
@@ -166,12 +180,18 @@ class Source:
         except OSError as e:
             return [f"UIA 不可用: {e}"]
 
-        CTP_TEXT = (50020, 50025)
+        # 50020 Text / 50030 Document / 50007 ListItem / 50025 Custom。
+        # **50007 必须在内**：资源管理器与桌面上的每一项（"此电脑""回收站""XLZ"…）
+        # 的 ControlType 都是 ListItem，以前只认 Text+Custom，于是 `ui win` 选到
+        # 文件管理器/桌面永远是"该窗口没有可读文字"。50025 Custom 保留：不少
+        # 自绘控件（Electron、游戏 UI）只暴露 Custom。
+        CTP_TEXT = (50020, 50030, 50007, 50025)
         el = u.from_handle(win.hwnd)
         if not el:
             return [f"{win.title}", "(无法访问该窗口)"]
         import mirage_uia as M
         raw: list[str] = []
+        atomic: list[bool] = []
         elems = u.descendants(el, limit=4000)
         try:
             for e in elems:
@@ -179,6 +199,7 @@ class Source:
                 nm = u.name_of(e)
                 if nm and ct in CTP_TEXT:
                     raw.append(nm)
+                    atomic.append(ct == 50007)     # ListItem 是独立条目，不能当流连排
                 if len(raw) >= 600:
                     break
         finally:
@@ -189,7 +210,7 @@ class Source:
             M._release(el)
         if not raw:
             return [win.title, "(该窗口没有可读文字，只能用像素视图)"]
-        return reflow(raw)
+        return reflow(raw, atomic=atomic)
 
     @staticmethod
     def _prop_i4(el, pid: int) -> int:

@@ -173,9 +173,14 @@ def build_lut(pal: np.ndarray) -> np.ndarray:
 
     只做一次（调色板变化时），32768x16 距离约 10-15ms；之后每帧纯查表 <1ms。
     """
-    v = np.arange(32, dtype=np.int16) * 8
+    v = np.arange(32, dtype=np.int32) * 8
     grid = np.stack(np.meshgrid(v, v, v, indexing="ij"), -1).reshape(-1, 3)   # (32768,3)
-    d = ((grid[:, None, :] - pal[None, :, :]) ** 2).sum(-1)                   # (32768,16)
+    # **必须是 int32**：调色板通道只要有一侧 <=66 或 >=182，差值就 >127，
+    # 而 int16 的平方会静默回绕（实测 int16(200)**2 = -25536）—— 距离算负数后
+    # argmin 选出来的"最近色"完全是错的。白底文档（pal 里有 0 和 255）会 100% 判错、
+    # 画面反相；暗色桌面的 palette 只在 105..160 时 int16/int32 结果**恰好相同**，
+    # 所以这个 bug 一直没被 CRC 验收抓到（两端一致地错）。
+    d = ((grid[:, None, :] - pal.astype(np.int32)[None, :, :]) ** 2).sum(-1)  # (32768,16)
     return d.argmin(1).astype(np.uint8)
 
 
@@ -584,6 +589,13 @@ class Session:
                 except ValueError:
                     self.buf = rest
                     continue
+                # 上限必须卡死：没有它 `KEY 99999999` 会让 self.buf 无限涨、
+                # 而且 `while len(rest) < n: return` 永远等下去（只有通过鉴权的
+                # 设备能触发，属于加固项）。键盘一次最多也就几十字节。
+                if n <= 0 or n > 4096:
+                    print(f"[{self.addr[0]}] KEY len {n} 非法，丢弃")
+                    self.buf = rest
+                    continue
                 if len(rest) < n:
                     return                              # 等剩下的字节
                 raw = rest[:n]
@@ -682,13 +694,14 @@ class Session:
         self.send_all(f"OK {VIEW_W} {VIEW_H}\n".encode())
         # 鉴权过了才建 Capturer / LUT。失败握手路径（token 错、端口扫描、超时）
         # 一行资源都不占，不会慢慢把 GDI 句柄烧穿。
-        self.cap = Capturer()
-        self.lut = build_lut(self.pal)
-        print(f"  鉴权通过，开始推帧（{1/self.args.interval:.0f} fps 上限）")
-
         c.settimeout(0)
         t_start = time.perf_counter()
         try:
+            # 放在 try 里面：GDI 句柄耗尽时 Capturer() 会抛，若在 try 外
+            # 就漏掉 socket 和 Source（正是这次要修的那类泄漏）。
+            self.cap = Capturer()
+            self.lut = build_lut(self.pal)
+            print(f"  鉴权通过，开始推帧（{1/self.args.interval:.0f} fps 上限）")
             while True:
                 now = time.perf_counter()
                 # 上行

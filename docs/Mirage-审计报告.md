@@ -1,5 +1,10 @@
 # Mirage 代码审计报告
 
+> **行号已失效，数字已订正**（2026-12-13 终审后补注）：本报告写于 0.1.1 之前，之后代码经过两轮修改，
+> 所有 `文件:行号` 不再对得上；正文里的 "RAW=12032 / 索引 12000" 是算错了，
+> 真实值是 **索引 11520、RAW 11552**（`240×96/2`，两端代码一直是对的，错的是本报告）。
+> 最新结论以 `docs/Mirage-终审报告.md` 为准。
+
 ## 修复状态（2026-12-13 02:10 审计后立即修复并重烧）
 
 | 编号 | 问题 | 状态 | 修法 |
@@ -25,7 +30,7 @@
 | M8 | 非阻塞 socket 上 `sendall` 抛 BlockingIOError 被当断链 | 已修 | 新增 `send_all()`：`select` 重试最多 5 秒，全部下行改走它 |
 | M9 | RX 状态机无重同步 | 已修 | 坏 `DISP` 头也吞掉 `len` 字节；`TEXT len==0` 判非法；`RX_PAYLOAD` 2 秒超时回行模式；行头溢出丢到下一个 `\n` |
 | M10 | 解压 500ms 超时后任务仍写栈上 `UnpackJob` | 已修 | `UnpackJob` 改静态单例 + `s_jobBusy`，超时置 `state=-3` 放弃，任务退出时清 busy |
-| M11 | `RX_MAX` < 最坏 deflate | 已修（H2 一并） | `RX_MAX=24576`（raw 12032 的两倍余量）；服务端补 >24000 的保险判断 |
+| M11 | `RX_MAX` < 最坏 deflate | 已修（H2 一并） | `RX_MAX=24576`（raw 11552 的两倍余量）；服务端补 >24000 的保险判断 |
 | M12 | `rows` 被忽略 + 正文裸换行 → 行号与 entries 错位 | 已修 | `_flat()` 把 `\r\n/\r/\n/\t` 压成空格（`fit`/`reflow` 都过一遍）；端上 `s_rows != rows` 打日志 |
 | L1 | 行头溢出后把尾部当命令 | 已修 | `s_skipLine`：丢到下一个 `\n` |
 | L2 | 脚注 23 格折行被屏底裁掉 | 已修 | 三条脚注文案压到 19 格（ASCII 也占 12px 一格） |
@@ -60,7 +65,7 @@
 
 ## 1. 总评
 
-这套拆法是成立的：端上只做"收 deflate → 解 12032B → 4bpp 索引查 16 色调色板 → 条带 pushImage"和"收 GB2312 行 → 12px 点阵排版"，两端在调色板字节序、nibble 顺序、GB2312 索引公式、CRC 算法这几处**确实对齐**（见第 5 节），内存账也守住了（raw 12032 + strip 7680 + 16KB 任务栈，无 PSRAM 也能跑）。真正的问题不在像素链路，而在 v2 文本链路和 PC 侧的生命周期管理：**字库只覆盖汉字区、标点全画不出来**；**超过 6144B 的文本整页被丢之后端上永远停在"读取中"**（`app::loop` 根本没接进主循环）；服务端 UIA 每次取窗口文本会漏掉约 3400 个 COM 元素引用，握手失败还会漏 GDI DC 和 socket；Windows 上 `SO_REUSEADDR` 让两个服务端进程能同时 bind 同一端口，而两者又共写同一个状态文件，连验收结论都可能被污染。
+这套拆法是成立的：端上只做"收 deflate → 解 11552B → 4bpp 索引查 16 色调色板 → 条带 pushImage"和"收 GB2312 行 → 12px 点阵排版"，两端在调色板字节序、nibble 顺序、GB2312 索引公式、CRC 算法这几处**确实对齐**（见第 5 节），内存账也守住了（raw 11552 + strip 7680 + 16KB 任务栈，无 PSRAM 也能跑）。真正的问题不在像素链路，而在 v2 文本链路和 PC 侧的生命周期管理：**字库只覆盖汉字区、标点全画不出来**；**超过 6144B 的文本整页被丢之后端上永远停在"读取中"**（`app::loop` 根本没接进主循环）；服务端 UIA 每次取窗口文本会漏掉约 3400 个 COM 元素引用，握手失败还会漏 GDI DC 和 socket；Windows 上 `SO_REUSEADDR` 让两个服务端进程能同时 bind 同一端口，而两者又共写同一个状态文件，连验收结论都可能被污染。
 
 | 级别 | 条数 | 摘要 |
 |---|---|---|
@@ -197,9 +202,9 @@
 - **后果**：`unpackInTask` 返回后栈帧失效，任务仍会写 `j->state`（写到已复用的栈），同时继续往 `s_raw` 写、继续读 `s_payload`——`pumpRx` 已经接着收下一包并覆盖 `s_payload`，于是解压输出是脏的、`s_raw` 可能被两个任务同时写。属于未定义行为，不是"只是丢一帧"。
 - **建议**：超时分支不要返回，继续等到任务自己退出（或 `vTaskDelete` 该任务句柄后再返回）；更稳的是把 `UnpackJob` 改成 `static` 单例 + 一个 `Busy` 标志，超时就标记 `abandon` 并让任务自查后再写。
 
-### M11　`RX_MAX=6144` 小于 12032B 的最坏 deflate 结果，且没有分块/降级 → 高熵画面永久冻屏
+### M11　`RX_MAX=6144` 小于 11552B 的最坏 deflate 结果，且没有分块/降级 → 高熵画面永久冻屏
 
-- **位置**：`firmware10/src/cfg.h:31`（`RX_MAX = 6144`，注释"实测 0.6~2.2KB"）、`tools/mirage_server.py:571-579`（`zlib.compressobj(1, DEFLATED, -11)` 压 12032B 后直接发）、`firmware10/src/net/relay.cpp:167-171`（超限整包丢）
+- **位置**：`firmware10/src/cfg.h:31`（`RX_MAX = 6144`，注释"实测 0.6~2.2KB"）、`tools/mirage_server.py:571-579`（`zlib.compressobj(1, DEFLATED, -11)` 压 11552B 后直接发）、`firmware10/src/net/relay.cpp:167-171`（超限整包丢）
 - **触发**：画面接近随机（照片、视频、渐变壁纸、4bpp 抖动后的噪声）。deflate 在 2KB 窗口下对高熵数据几乎不压缩，最坏 ≈12KB。
 - **后果**：超过 6144 就整帧丢，端上不 ACK、不更新；而 `push_frame` 在发送前已把 `self.last_idx = packed`（`mirage_server.py:574`），相同内容不会再发；只有 5 秒一次的强制重推（`mirage_server.py:649-651`）会再试一次，还是超限 → 屏幕停在那张图上，`META` 和 ACK 都正常，看不出是丢包。
 - **建议**：要么把 `RX_MAX` 提到 12288（端上 `s_payload` 多 6KB，heap 够），要么服务端 `if len(comp) > 6000: zlib.compressobj(9)` 重压一次，仍超就按 3 条带分 3 包（协议已有 `x/y/w/h` 字段，端上 `view::onDisp` 目前硬性要求 240×96，需要放开成"条带"）。
@@ -232,7 +237,7 @@
 
 另外几处"注释与实现不符"，一并列出（不影响运行但会误导后来人）：
 - `firmware10/src/net/relay.h:49` 写 `sendLine` "自动补 `\r`"，实际发 `\n`（`relay.cpp:322`）。
-- `firmware10/src/view/view.cpp:164` 写 CRC 覆盖 "11552B"，实际是 `RAW_BYTES = 12032`（`view.cpp:166`）。
+- `firmware10/src/view/view.cpp:164` 写 CRC 覆盖 "11552B"，实际是 `RAW_BYTES = 11552`（`view.cpp:166`）。
 - `firmware10/src/main.cpp:34/391` 的 `s_latMs` 标成"ACK 往返"，实际是 `decodeUs + blitUs`，是端上处理耗时，不是 RTT。
 - `firmware10/src/app.h:21` 写"最大 8KB（约 60 屏）"，实际被 `RX_MAX=6144` 卡在约 149 行（≈21 屏），`app.cpp:22` 的 8192 是从未用满的死容量。
 
@@ -247,8 +252,8 @@
 5. **`s_text` 与 `s_off` 不越界**：`s_rows` 循环条件是 `s_rows < 598`，每次 `s_off[++s_rows]`，最大写到 `s_off[598]`，数组 600 够（`app.cpp:74-75`）；偏移类型 `uint16_t` 对 8192B 文本足够。两者**互相一致**，且实际被 `RX_MAX=6144` 限得更死，不存在"600 条撑爆 8192"的组合。
 6. **超长包丢弃路径状态正确**：`s_drop` 精确等于 `len`，逐字节 `--s_drop`，归零时 `s_rx = RX_LINE; s_payloadNeed = 0`（`relay.cpp:167-171,221-224`）；`DISP`/`TEXT` 分支都先 `s_payloadLen = 0` 再置状态，不会把上一包的残留长度带进来。只要服务端头里的 `len` 是真实的，>6144 的包会被**完整丢弃并正确回到行模式**（这正是 H2 里"丢得干净"的前提）。
 7. **`lineAt` 在 `cap >= 1` 时安全**：读取同时受 `p[m] != 0` 和 `m < cap-1` 约束，`out[m] = 0` 落在 `out[cap-1]` 以内（`app.cpp:45-52`）；配合 `s_text[k] = 0`（`app.cpp:69`）不存在读越界。
-8. **tinfl 用法与缓冲假设**：两端都是裸 deflate（`mirage_server.py:572` 的 `-11` ↔ `view.cpp:51-53` 不带 `PARSE_ZLIB_HEADER`），输出要求**精确 12032**（`view.cpp:54,149-156`），与 `cfg::RAW_BYTES`（32 + 12000）严格对齐；解压走独立 20KB 栈任务，`xTaskCreate` 用字节数，够放 tinfl 约 11KB 的状态，`loopTask` 8KB 不会被压爆。
-9. **CRC 算法两端一致**：端上 `crc32()` 多项式 `0xEDB88320`、初值/终值异或全 1（`view.cpp:32-39`），与 `zlib.crc32` 相同；`mirage_snap.py:104-106` 与 `mirage_accept.py:245` 的比对逻辑因此成立，且 `snap` 覆盖调色板+索引全 12032B（`view.cpp:166`），能抓出色板错。
+8. **tinfl 用法与缓冲假设**：两端都是裸 deflate（`mirage_server.py:572` 的 `-11` ↔ `view.cpp:51-53` 不带 `PARSE_ZLIB_HEADER`），输出要求**精确 11552**（`view.cpp:54,149-156`），与 `cfg::RAW_BYTES`（32 + 12000）严格对齐；解压走独立 20KB 栈任务，`xTaskCreate` 用字节数，够放 tinfl 约 11KB 的状态，`loopTask` 8KB 不会被压爆。
+9. **CRC 算法两端一致**：端上 `crc32()` 多项式 `0xEDB88320`、初值/终值异或全 1（`view.cpp:32-39`），与 `zlib.crc32` 相同；`mirage_snap.py:104-106` 与 `mirage_accept.py:245` 的比对逻辑因此成立，且 `snap` 覆盖调色板+索引全 11552B（`view.cpp:166`），能抓出色板错。
 10. **`ls` 行号与 entries 偏移**：服务端 `lines[0]` 是 cwd 标题，`lines[1+i]` 才是 `entries[i]`（`mirage_source.py:195-203`）；端上 `lineIndex(i) = i-1`、标题行 `s_sel <= 0` 不可进入（`app.cpp:62,212-220`），`CD/CAT` 用的 `idx` 与服务端 `entries` 下标严格对齐。
 11. **并发**：`mirage_server.py` 里推帧与命令处理在**同一个线程**（`run()` 的 recv + `push_frame` + `send_text` 全在主循环内，`601-662`），不存在两个线程往同一 socket 交错写；TEXT 体也不会插进 DISP 体中间。任务点名的"共用同一 socket"没有造成并发写问题——真正的风险在 H5（多进程）与 M8（非阻塞）。
 12. **分配失败有诊断**：`view::begin` 失败打印 free/largest 并由 `main` 死循环提示（`view.cpp:195-202`、`main.cpp:342-346`）；`ensurePayload` 失败后 `handleLine` 会 `return` 不进入 payload 态（`relay.cpp:134-140,164`）。

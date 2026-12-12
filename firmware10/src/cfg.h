@@ -8,7 +8,7 @@
 namespace cfg {
 
 constexpr const char* FW_NAME    = "Mirage";
-constexpr const char* FW_VERSION = "0.1.1";
+constexpr const char* FW_VERSION = "0.1.2";
 
 constexpr int W = 240;
 constexpr int H = 135;
@@ -25,9 +25,9 @@ static_assert(VIEW_W % 2 == 0, "4bpp 打包要求偶数宽");
 static_assert(VIEW_H % 16 == 0, "16 行条带要求视口高是 16 的倍数");
 
 // 端上视口缓冲（字节）
-constexpr int IDX_BYTES  = VIEW_W * VIEW_H / 2;      // 12000
+constexpr int IDX_BYTES  = VIEW_W * VIEW_H / 2;      // 11520（240*96/2）
 constexpr int PAL_BYTES  = 32;                       // 16 色 * RGB565
-constexpr int RAW_BYTES  = PAL_BYTES + IDX_BYTES;    // 12032，解压输出上限
+constexpr int RAW_BYTES  = PAL_BYTES + IDX_BYTES;    // 11552，解压输出上限
 // 单包上限。像素帧实测只有 0.6~2.2KB，但**文本页可能很大**：
 // 一行 20 汉字 = 41B，6KB 只够 149 行 ≈ 3 千字，一篇 6000 字的文档会被整页丢弃。
 // 24KB 对应约 580 行 / 1.1 万字，占用的是堆（free heap 230KB），不是静态 RAM。

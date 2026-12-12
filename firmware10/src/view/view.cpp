@@ -12,7 +12,12 @@
 namespace view {
 
 // ── 缓冲 ────────────────────────────────────────────────
-static uint8_t* s_raw = nullptr;                       // 调色板(32B) + 索引(12000B)
+static uint8_t* s_raw = nullptr;                       // 调色板(32B) + 索引(11520B) = 11552
+// 本帧压缩数据的**私有副本**：relay 的 s_payload 在收到下一帧时会被就地覆盖，
+// 而超时被"放弃"的解压任务仍在读它 → 脏输出 + 两个任务同时写 s_raw。
+// 复制一份 3KB 的代价换来这个任务彻底自洽（12KB 缓冲，deflate 最坏也就 raw+几字节）。
+static uint8_t* s_in = nullptr;
+static size_t   s_inCap = 0;
 static uint16_t s_strip[cfg::STRIP_PX];                // 条带：STRIP_ROWS 行 RGB565
 
 // 调色板在内存里是**小端 uint16**（云端 struct.pack("<16H")），而 ST7789 收的是**大端字节流**。
@@ -163,8 +168,18 @@ void onDisp(uint32_t seq, int x, int y, int w, int h,
     }
     if (!s_raw) return;
 
+    if (s_in && n > s_inCap) {
+        if (s_badDec < 20)
+            Serial.printf("DISP payload %u > inCap %u, dropped\n",
+                          (unsigned)n, (unsigned)s_inCap);
+        s_badDec++;
+        return;
+    }
+    const uint8_t* src = data;
+    if (s_in) { memcpy(s_in, data, n); src = s_in; }   // 分配失败就退回直接指针（老行为）
+
     const uint32_t t0 = micros();
-    const int32_t got = unpackInTask(data, (uint32_t)n, cfg::RAW_BYTES);
+    const int32_t got = unpackInTask(src, (uint32_t)n, cfg::RAW_BYTES);
     const uint32_t t1 = micros();
     if (got != (int32_t)cfg::RAW_BYTES) {
         s_badDec++;
@@ -205,7 +220,7 @@ uint32_t blitUs() { return s_blitUs; }
 uint32_t frames() { return s_frames; }
 uint32_t badDecode() { return s_badDec; }
 uint32_t badHeader() { return s_badHdr; }
-size_t bufBytes() { return cfg::RAW_BYTES + sizeof(s_strip); }
+size_t bufBytes() { return cfg::RAW_BYTES + s_inCap + sizeof(s_strip); }
 const uint8_t* data() { return s_raw; }
 
 bool begin() {
@@ -219,6 +234,12 @@ bool begin() {
         return false;
     }
     memset(s_raw, 0, cfg::RAW_BYTES);
+    s_inCap = 12288;               // 11552 的 deflate 输出上限（stored 块只多几字节）
+    s_in = (uint8_t*)heap_caps_malloc(s_inCap, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!s_in) {
+        Serial.printf("view: alloc in %u failed, free=%u\n", (unsigned)s_inCap,
+                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    }
     // 调色板先给一套灰阶，首帧到达前不至于全黑
     uint16_t* pal = (uint16_t*)s_raw;
     for (int i = 0; i < 16; ++i) {

@@ -30,7 +30,7 @@
 static int s_vx = 0, s_vy = 0, s_zoom = 2;
 static int s_sw = 0, s_sh = 0;        // 桌面物理尺寸，来自 META
 static int s_fps_cloud = 0;
-static uint32_t s_lastBar = 0, s_lastKey = 0, s_lastAckAt = 0;
+static uint32_t s_lastBar = 0, s_lastKey = 0;
 static int s_latMs = -1;              // ACK 往返（粗算：发 ACK 到下一帧的间隔不好测，先用帧间隔）
 static int s_link = 0;
 static bool s_userHold = false;   // 串口 `dis` 之后禁止自动重连，直到 `conn`
@@ -93,8 +93,6 @@ static void paintBar() {
 }
 
 // ── 键盘 ───────────────────────────────────────────────
-static const int PAN = 0;    // 占位，便于阅读
-
 static void panBy(int dx, int dy) {
     requestView(s_vx + dx, s_vy + dy);
 }
@@ -124,6 +122,14 @@ static void dispatchKey(char c, bool fn, bool del, bool enter, bool tab) {
             ui::toast("link info -> serial", cfg::ACCENT);
             return;
         }
+        // fn + a..z → Ctrl-A..Ctrl-Z（0x01..0x1A）。服务端早就实现了这层映射
+        // （mirage_server.py 的 type_text），以前端上在 fn 分支末尾无条件 return，
+        // 这条能力在协议里存在、真机上却永远发不出去。
+        if (c >= 'a' && c <= 'z') {
+            char cc = (char)(c - 'a' + 1);
+            if (!relay::sendKey(&cc, 1)) ui::toast("send failed", cfg::DANGER);
+            return;
+        }
         return;
     }
     char buf[8];
@@ -135,12 +141,19 @@ static void dispatchKey(char c, bool fn, bool del, bool enter, bool tab) {
     if (n && !relay::sendKey(buf, n)) ui::toast("send failed", cfg::DANGER);
 }
 
+static bool s_kbdLog = false;   // 串口 `kbdlog` 开关：真机调试时打印每个键
+
 static void pollKeyboard() {
     // 桌面壳优先吃键：非像素模式下所有键都不该打到云端
     // （在 dispatchKey 里分流，见下）
     auto& kb = M5Cardputer.Keyboard;
     if (!kb.isChange() || !kb.isPressed()) return;
     auto& st = kb.keysState();
+    if (s_kbdLog) {
+        Serial.printf("KEY c=%02x fn=%d del=%d enter=%d tab=%d\n",
+                      (unsigned)(unsigned char)(st.word.empty() ? 0 : st.word[0]),
+                      (int)st.fn, (int)st.del, (int)st.enter, (int)st.tab);
+    }
     bool any = false;
     for (char c : st.word) { dispatchKey(c, st.fn, st.del, st.enter, st.tab); any = true; }
     if (!any && (st.enter || st.del || st.tab))
@@ -169,11 +182,12 @@ static void printStat() {
                   s_vx, s_vy, s_zoom, s_sw, s_sh, s_latMs);
 }
 
-static bool s_kbdLog = false;
-
 // ── snap：把设备里的整帧回传，PC 端还原成 PNG ─────────
 // 屏是 SPI 只写不读，没法读回屏幕上真正显示的像素；但能回读"设备持有的那帧"。
 // 调色板 + 索引的 CRC 已和云端对上，再回传一次就能人眼确认颜色/文字没歪。
+// 注意：snapDump 一次要 printf 约 16KB（61 行 × 262 字符），115200 下 ≈ 1.4 秒
+// **阻塞主循环**（pumpRx 停摆），期间服务端可能撞上 0.5 秒流控。纯粹是验收工具，
+// 不要在正常使用中触发。
 static void b64enc(const uint8_t* p, size_t n, char* out) {
     static const char* B =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -330,8 +344,6 @@ static void pollSerial() {
 }
 
 // ── setup / loop ───────────────────────────────────────
-static bool s_wasUp = false;
-
 // 像素帧只在 PIXEL 模式画到屏上；否则会把桌面壳的文本页整个盖掉
 static void onDispGuard(uint32_t seq, int x, int y, int w, int h,
                         int fmt, int enc, const uint8_t* data, size_t n, void* u) {

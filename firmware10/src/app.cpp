@@ -18,7 +18,8 @@ static Mode     s_mode = HOME;
 static int      s_sel = 0;                 // 列表/磁贴选中项
 static int      s_top = 0;                 // 阅读页顶部行
 
-// 一页正文：服务端发来的 GB2312 文本（已按 20 字折行），最大 8KB（约 60 屏）
+// 一页正文：服务端发来的 GB2312 文本（已按 20 字折行）。上限两个：
+// cfg::RX_MAX（单包）与这里的数组大小，改一个必须同时改另一个。
 static char     s_text[24576];        // 24000B 正文 + 余量
 static size_t   s_textLen = 0;
 static int      s_rows = 0;
@@ -85,11 +86,10 @@ static void onText(int rows, const char* t, size_t n, void*) {
     if (s_mode == READ || s_mode == WINLIST || s_mode == FILELIST) {
         if (s_mode != READ) s_sel = 0;
     }
-    // 只有一行 "PIX" / "HOME" 的应答不用重画，直接切模式
-    if (s_rows == 1) {
-        if (!strcmp(s_text, "PIX"))  { s_mode = PIXEL; return; }
-        if (!strcmp(s_text, "HOME")) { s_mode = HOME;  draw(); return; }
-    }
+    // 以前这里有一条「只有一行且内容恰好是 PIX/HOME 就切模式」的捷径。
+    // 它是个陷阱：打开一个正文只有 "PIX" 的 txt 会让设备自己切进像素页，
+    // 而服务端的 pix_on 还是 False（只由命令改）→ 屏上是旧列表、按键却打到云端。
+    // 服务端的 HOME 本来就故意不回 TEXT，脚本注入有 `ui pix` / `ui home`，不需要它。
     draw();
 }
 

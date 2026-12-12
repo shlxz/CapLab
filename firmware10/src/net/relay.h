@@ -46,7 +46,7 @@ void kick();                // 从空闲态主动发起连接（WiFi 通了之�
 
 // ── 上行 ────────────────────────────────────────────────
 bool sendKey(const char* bytes, size_t n);   // UTF-8 / 控制字符均可，二进制安全
-bool sendLine(const char* text);             // 自动补 \r
+bool sendLine(const char* text);             // 发裸文本行 + 自动补 \n
 bool sendView(int x, int y, int z, int w, int h);
 bool sendAck(uint32_t seq);
 

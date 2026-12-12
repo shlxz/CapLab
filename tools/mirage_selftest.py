@@ -207,6 +207,39 @@ def main() -> int:
         check(seen <= 2, "T9 静态画面去重", f"1.2s 内只推了 {seen} 帧")
         d2.close()
 
+        # T10 调色板/LUT 边界（回归 build_lut 的 int16 溢出）
+        # 白底文档是"最坏调色板"：通道同时有 0 和 255，差值 >127 时 int16 平方会回绕，
+        # 最近色全判错、画面反相。以前没有这一项，所以这个 bug 一直没被抓到。
+        try:
+            import numpy as np
+            from PIL import Image
+            from mirage_server import build_lut, quantize, pal_from_image, FALLBACK_PAL
+            img = Image.new("RGB", (240, 96), (255, 255, 255))
+            for yy in range(8, 80, 14):                       # 几行黑字块
+                for xx in range(10, 220, 10):
+                    img.paste((0, 0, 0), (xx, yy, xx + 6, yy + 8))
+            rgb = np.asarray(img, dtype=np.uint8)
+            pal = pal_from_image(rgb)
+            lut = build_lut(pal)
+            idx = quantize(rgb, lut)
+            white = rgb[0, 0].tolist()          # (y=0,x=0) 必是白底
+            i_white = int(idx[0, 0])
+            py, px = 10, 60                     # 落在 y=8..16 / x=60..66 的黑块里
+            black = rgb[py, px].tolist()
+            i_black = int(idx[py, px])
+            c_white = pal[i_white].tolist()
+            c_black = pal[i_black].tolist()
+            # 白底必须落到最亮的色、黑字必须落到最暗的色（按亮度判断，不依赖色板顺序）
+            lum = lambda c: 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
+            pal_lum = [lum(c) for c in pal.tolist()]
+            white_is_bright = abs(lum(c_white) - max(pal_lum)) < 1e-6
+            black_is_dark = abs(lum(c_black) - min(pal_lum)) < 1e-6
+            check(white_is_bright and black_is_dark, "T10 白底/黑字量化正确",
+                  f"白{white}->{c_white} 黑{black}->{c_black} "
+                  f"色阶数={len(set(map(tuple, pal.tolist())))}")
+        except Exception as e:
+            check(False, "T10 白底/黑字量化正确", f"{type(e).__name__}: {e}")
+
     finally:
         try:
             proc.terminate()

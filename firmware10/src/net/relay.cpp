@@ -47,6 +47,7 @@ static uint32_t s_frames = 0;
 static uint32_t s_bytes = 0;
 static uint32_t s_lastTry = 0;
 static uint32_t s_lastPing = 0;
+static uint32_t s_pongAt = 0;      // 最后一次收到 PONG 的时刻（判半开连接）
 
 static DispCb s_dispCb = nullptr;
 static void*  s_dispUser = nullptr;
@@ -133,7 +134,9 @@ void disconnect() {
     s_connecting = false;
     s_rx = RX_LINE;
     s_lineLen = 0;
-    s_payloadNeed = 0;
+    s_skipLine = false;      // **必须清**：上一次残留的 skip 会把重连后的第一行
+    s_payloadNeed = 0;       // （也就是 OK）整条吞掉，白等 HELLO 超时
+    s_payloadLen = 0;
     s_drop = 0;
 }
 
@@ -144,23 +147,31 @@ static void fail(const char* msg) {
     s_connecting = false;
     s_lastTry = millis();
     s_client.stop();
+    s_rx = RX_LINE;
+    s_lineLen = 0;
+    s_skipLine = false;
+    s_payloadLen = 0;
+    s_payloadNeed = 0;
+    s_drop = 0;
     Serial.printf("RLY err=%s\n", s_err);
 }
 
 static void ensurePayload() {
     if (s_payload) return;
-    // 单包上限：整帧 12032B raw 压到 600~2500B 是常态，6144 留了两倍余量。
+    // 单包上限：整帧 11552B raw 压到 600~3000B 是常态，RX_MAX 留了两倍以上余量。
     // 超了就整包丢弃（服务端降不了就分块），绝不越界写。
     s_payloadCap = cfg::RX_MAX;
     s_payload = (uint8_t*)malloc(s_payloadCap);
 }
 
 static void handleLine(const char* line) {
-    if (!strncmp(line, "OK", 2)) {
+    // 必须 "OK" 后跟结尾或空格：`strncmp(line,"OK",2)` 会把 "OKLAHOMA" 也当握手成功。
+    if (!strncmp(line, "OK", 2) && (line[2] == 0 || line[2] == ' ')) {
         s_state = 2;
         s_connecting = false;
         s_err[0] = 0;
         s_lastPing = millis();
+        s_pongAt = millis();
         Serial.printf("RLY ok host=%s port=%u\n", s_cfg.host, s_cfg.port);
         return;
     }
@@ -204,6 +215,15 @@ static void handleLine(const char* line) {
         // 就立刻"满足"长度，于是被当成 1 字节正文回调 —— 下一行的命令首字节被吃掉。
         if (sscanf(line + 5, "%d %u", &rows, &len) != 2 || len == 0 || len > 65535) {
             Serial.printf("TEXT bad header: %s\n", line);
+            // 和 DISP 一样：头坏了也得把 len 字节吞掉，否则正文会被当行命令解析，
+            // 之后永久错位（以前只有 DISP 侧有这条恢复路径）。
+            if (len > 0 && len <= 65535) {
+                s_payloadNeed = 0;
+                s_payloadLen = 0;
+                s_drop = len;
+                s_payloadAt = millis();
+                s_rx = RX_PAYLOAD;
+            }
             return;
         }
         ensurePayload();
@@ -226,7 +246,7 @@ static void handleLine(const char* line) {
         return;
     }
     if (!strncmp(line, "ERR ", 4)) { fail(line + 4); return; }
-    if (!strcmp(line, "PONG")) { s_lastPing = millis(); return; }
+    if (!strcmp(line, "PONG")) { s_lastPing = millis(); s_pongAt = millis(); return; }
     // 其它行（保留给协议扩展）忽略，不要当错误——服务端可能加日志行
 }
 
@@ -326,6 +346,7 @@ void loop(uint32_t now) {
         s_client.printf("%s\n", hello);
         s_connecting = true;
         s_lastTry = now;             // 8 秒握手续约超时
+        s_pongAt = now;
         s_rx = RX_LINE;
         s_lineLen = 0;
         return;
@@ -344,6 +365,9 @@ void loop(uint32_t now) {
         s_lastPing = now;
         s_client.print("PING\n");
     }
+    // 30 秒没收到 PONG 就判半开：WiFi 漫游/离开覆盖区时 TCP 可能长时间不报错，
+    // 只看 `s_client.connected()` 会一直显示"绿着但一帧不来"。
+    if ((int32_t)(now - s_pongAt) > 30000) { fail("pong timeout"); return; }
     // TCP 写缓冲积压说明带宽不够，别让 ACK/按键排队把延迟堆起来
     s_client.setNoDelay(true);
 }
