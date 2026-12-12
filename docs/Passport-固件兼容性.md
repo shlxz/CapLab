@@ -296,3 +296,50 @@ esptool.py --port COMx --chip esp32c3 -b 921600 write_flash 0x0 metapass-2.4.0-f
 就把布局换掉，而官方布局的 `factory@0x10000` 是空的。这不是"大小超限"能靠放宽
 判据解决的，是**固件自带分区表**这个本质问题 —— 所以 2.2.3 直接拒绝，而不是放行后
 赌它能跑。
+
+### 10.6 ★ 2026-12-12 真机把去程回程都走了一遍
+
+10.5 是推理，这节是实测。用 `temp/metapass_trial.py`（写完立刻在同一进程里开串口抓日志，
+避开 C3 的 CDC 卡端点）。
+
+**去程**（`write_flash 0x0 metapass-2.4.0-full.bin`，1,192,336 B → 6.3s，`Hash of data verified`）：
+
+```
+boot: Defaulting to factory image
+boot: Loaded app from partition at offset 0x10000
+app_init: Project name: FoloToy-AI-Passport   App version: v2.4.0   ESP-IDF: v5.5.3
+meta-pass: meta-pass launcher 启动
+meta_carve: flash region_protected wrapped (dangling ota cache bypassed)
+meta_carve: fresh device (safe table); no carve yet        ← 安全的原因就在这一行
+bsp_disp: 背光 LEDC 就绪 gpio=21 / 显示就绪 240x320 / LVGL 就绪
+bsp_i2c: 0x18 ES8311 音频 codec、0x63 CW2017 电量计
+bsp_btn: ADC1_CH0 三键分压（IoT Button 4.2.0）/ bsp_batt: 优特利 520mAh profile
+meta-pass: 就绪:APP 槽=0 free=6766592B s0=0 s1=0 s2=0
+```
+
+**"会不会砖"的判据被钉死了**：只取决于 `meta_carve` 判定当时那张表是不是它自己的。
+整片刷时表已经是它的 → `no carve yet` → 不重写 → 安全；无线刷时表是 Launcher 的
+→ 判定要 carve → 换表 → 砖。**跟镜像字节无关**，所以同一份 bin 两种结果。
+
+**一个实操坑**：MetaPass **不读串口输入**。开串口后 `ser.write()` 会一直阻塞到超时
+（40s 都没返回一行），既没有 `key`/`stat` 这类命令，也没有任何回显。屏只写不读，
+于是装上以后**没有任何自动化验收手段**，只能靠人眼。这是我们这套工作流最在意的一点。
+
+**回程**（`write_flash 0x0 passlauncher-2.2.7-full.bin`，6.3s）一次成功，
+`ota_1` 里的 BookReader 0.1.0 完好 —— `pool_0` 起点 0x180000 虽然盖住 0x1A0000，
+但 `no carve` 时它根本没往那写：
+
+```
+Passport Launcher v2.2.7   boot note: bad=0
+setup done → auto launch → launch -> ota_1 @0x1A0000
+otadata -> launcher
+BookReader v0.1.0 章数=152 压缩块=739536 最长章=13427
+layout rows=321 pages=21 / first frame ok stack_free=6592 / launcher: healthy
+```
+
+回程后 `passport_diag_boot.py` 复核：分区表回到 `app0@0x20000`/`ota_1@0x1A0000`/
+`spiffs@0x320000`，otadata `seq=3→ota_1 VALID`、`seq=2→app0 VALID`、CRC 全对，
+`0x10000` 全 FF。
+
+**结论**：能玩，但性价比低 —— 换一次两根 USB 命令、期间丢掉无线刷新能力、
+装上后无法串口验收。日常值守 Launcher + `ota_1` 更划算。

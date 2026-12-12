@@ -70,7 +70,7 @@ esptool.py --port COMx --chip esp32c3 -b 921600 write_flash 0x0 metapass-2.4.0-f
 **两个代价**：
 
 1. **Launcher 没了**（分区表都换了，它那套 `app0`/`ota_1` 不存在了）。回来必须
-   USB 写回程票 `write_flash 0x0 release/pl-2.2.3/passlauncher-2.2.3-full.bin`。
+   USB 写回程票 `write_flash 0x0 release/pl-2.2.7/passlauncher-2.2.7-full.bin`。
 2. **无线刷机通道也一起没了** —— 那个通道是 Launcher 提供的，MetaPass 里没有接收端。
    装上以后想换固件，只能插 USB。
 
@@ -78,3 +78,44 @@ esptool.py --port COMx --chip esp32c3 -b 921600 write_flash 0x0 metapass-2.4.0-f
 它一跑起来把分区表换成上面这套，而 `factory@0x10000` 是空的 → bootloader 无限复位、
 只剩背光。Launcher 2.2.3 起在切槽前会扫 `meta_carve` / `pool_0`+`pool_1` /
 `cardid`+`storeSha256` 并拒绝，所以现在选它会得到「拒绝安装」，不会砖。
+
+### 2026-12-12 实测：整片刷确实能跑（双向都验过）
+
+上面那套判断不是纸上推的，这次真刷了一遍（`tools/…` 见 `temp/metapass_trial.py`）：
+
+**去程** `write_flash 0x0 metapass-2.4.0-full.bin` → `Hash of data verified`（6.3s）→ 启动正常：
+
+```
+boot: Defaulting to factory image
+boot: Loaded app from partition at offset 0x10000
+app_init: Project name: FoloToy-AI-Passport   App version: v2.4.0
+meta-pass: meta-pass launcher 启动
+meta_carve: fresh device (safe table); no carve yet      ← 关键
+bsp_disp: 显示就绪 240x320 / bsp_lvgl: LVGL 就绪
+bsp_i2c: 0x18 ES8311 音频 codec、0x63 CW2017 电量计
+bsp_btn: 按键就绪 ADC1_CH0 三键分压 / bsp_batt: 优特利 520mAh
+meta-pass: 就绪:APP 槽=0 free=6766592B s0=0 s1=0 s2=0
+```
+
+`no carve yet` 是这次安全的直接原因：**整片刷时分区表已经是它自己的**，`meta_carve`
+判定为"新设备/安全表"，不重写；无线刷那次表是 Launcher 的，它判定要 carve → 换表 → 砖。
+所以"会不会砖"只取决于**表是不是它的**，跟镜像本身无关。
+
+另外：**MetaPass 不读串口输入**（开串口后 `write()` 会阻塞到超时），
+所以没有 `key`/`stat` 这类命令可用，屏又只写不读 —— 装上以后只能靠眼睛看，
+没法做自动化验收。这是它对我们这套工作流最大的不便。
+
+**回程** `write_flash 0x0 passlauncher-2.2.7-full.bin` → 一次成功，且 `ota_1` 里的
+BookReader 0.1.0 **毫发无损**（`pool_0` 起点 0x180000 虽然盖着 0x1A0000，
+但 `no carve` 时它没往里写）：
+
+```
+Passport Launcher v2.2.7   boot note: bad=0
+setup done → auto launch → launch -> ota_1 @0x1A0000
+otadata -> launcher
+BookReader v0.1.0 章数=152 … first frame ok stack_free=6592
+launcher: healthy
+```
+
+结论：**能玩，但没意思** —— 换一次要两根 USB 命令、期间丢掉无线通道、
+装上后无法用串口验收。值守 Launcher + BookReader 这套更划算。
